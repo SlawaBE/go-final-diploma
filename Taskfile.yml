@@ -1,0 +1,65 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+
+version: '3'
+
+vars:
+  EXE:
+    sh: go env GOOS | grep -q windows && echo .exe || echo ""
+  SERVER_BINARY: cmd/server/server{{.EXE}}
+
+tasks:
+  clean:
+    desc: Clean
+    cmds:
+      - rm -f {{.SERVER_BINARY}}
+
+  fmt:
+    desc: Format
+    cmds:
+      - gofmt -w .
+      - goimports -w .
+  
+  build-server:
+    desc: Build server
+    cmds:
+      - >
+        go build -o {{.SERVER_BINARY}} ./cmd/server/
+    sources:
+      - 'cmd/server/*.go'
+      - 'internal/**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+    generates:
+      - "{{.SERVER_BINARY}}"
+
+  build:
+    desc: Build all binaries
+    deps:
+      - build-server
+
+  test:
+    desc: Run tests
+    cmds:
+      - go test -v ./...
+
+  coverage:
+    desc: Calculate test coverage
+    cmds:
+      - go test -cover ./...
+
+  bench:
+    desc: Run benchmark tests
+    cmds:
+      - go test -bench=. -benchmem ./...
+
+  vet:
+    desc: Run statictest
+    cmds:
+      - go vet ./...
+
+  test-all:
+    desc: Run all test
+    cmds:
+      - task vet
+      - task test
+      - task bench
