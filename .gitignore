@@ -25,4 +25,6 @@ vendor/
 .task/
 logs/
 models/
+/storage/
 
+.env
