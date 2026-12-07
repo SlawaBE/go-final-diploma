@@ -18,6 +18,7 @@ import (
 	"github.com/SlawaBE/go-final-diploma/internal/middleware"
 	"github.com/SlawaBE/go-final-diploma/internal/repository"
 	"github.com/SlawaBE/go-final-diploma/internal/service"
+	"github.com/SlawaBE/go-final-diploma/internal/storage"
 )
 
 type App struct {
@@ -42,7 +43,13 @@ func (a *App) Run(config config.Config) error {
 	defer database.Close()
 	logger.Log.Info("Database has been initialized")
 
-	var r http.Handler = a.initRouter(database, config)
+	fileStorage, err := storage.NewLocalStorage(config.LocalStoragePath)
+	if err != nil {
+		logger.Log.Error("Error create local storage", logger.Err(err))
+		return fmt.Errorf("error create local storage: %w", err)
+	}
+
+	var r http.Handler = a.initRouter(database, config, fileStorage)
 	r = middleware.GZip(r)
 	r = middleware.RequestLogger(r)
 	logger.Log.Info("Router has been initialized")
@@ -105,7 +112,7 @@ func (a *App) initDatabase(config config.Config) (*sql.DB, error) {
 	return database, nil
 }
 
-func (a *App) initRouter(database *sql.DB, config config.Config) *http.ServeMux {
+func (a *App) initRouter(database *sql.DB, config config.Config, storage handler.StorageService) *http.ServeMux {
 	r := http.NewServeMux()
 
 	if config.JWTSecret == "" {
@@ -116,16 +123,29 @@ func (a *App) initRouter(database *sql.DB, config config.Config) *http.ServeMux 
 
 	ts := service.NewTokenService(config.JWTSecret, time.Minute*30)
 	ur := repository.NewUserRepository(database)
+	mr := repository.NewMeetingRepository(database)
 
 	registerHandler := handler.NewRegisterHandler(ur, ts)
 	loginHandler := handler.NewLoginHandler(ur, ts)
 	logoutHandler := handler.NewLogoutHandler()
 
+	meetingListHandler := handler.NewListMeetingsHandler(mr)
+	meetingCreateHandler := handler.NewCreateMeetingHandler(mr, storage)
+	meetingGetHandler := handler.NewMeetingGetHandler(mr)
+	meetingGetTranscriptHandler := handler.NewMeetingGetTranscriptHandler(mr)
+	meetingGetSummaryHandler := handler.NewMeetingGetSummaryHandler(mr)
+
 	authMiddleware := ts.CreateAuthMiddleware()
 
-	r.Handle("/api/user/register", registerHandler)
-	r.Handle("/api/user/login", loginHandler)
-	r.Handle("/api/user/logout", authMiddleware(logoutHandler))
+	r.Handle("POST /api/user/register", registerHandler)
+	r.Handle("POST /api/user/login", loginHandler)
+	r.Handle("POST /api/user/logout", authMiddleware(logoutHandler))
+
+	r.Handle("GET /api/meeting/list", authMiddleware(meetingListHandler))
+	r.Handle("POST /api/meeting/create", authMiddleware(meetingCreateHandler))
+	r.Handle("GET /api/meeting/{id}", authMiddleware(meetingGetHandler))
+	r.Handle("GET /api/meeting/{id}/transcript", authMiddleware(meetingGetTranscriptHandler))
+	r.Handle("GET /api/meeting/{id}/summary", authMiddleware(meetingGetSummaryHandler))
 
 	return r
 }

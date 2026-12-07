@@ -94,3 +94,7 @@ func GetUserIDFromContext(ctx context.Context) (uint64, bool) {
 	userID, ok := ctx.Value(userIDContextKey{}).(uint64)
 	return userID, ok
 }
+
+func WithUserID(ctx context.Context, userID uint64) context.Context {
+	return context.WithValue(ctx, userIDContextKey{}, userID)
+}

@@ -10,6 +10,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/stretchr/testify v1.11.1
 	golang.org/x/crypto v0.53.0
+	gopkg.in/guregu/null.v4 v4.0.0
 )
 
 require (
