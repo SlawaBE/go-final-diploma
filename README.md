@@ -39,3 +39,31 @@
 - [ ] RAG для транскрибаций
 - [ ] Поиск встречи через RAG
 - [ ] Поиск и вопросы через RAG
+
+## Сборка
+
+```bash
+task clean test build
+```
+
+## Запуск
+
+```bash
+./cmd/server/server -d 'postgres://login:password@host:port/db_name' -s '/pass/to/file/storage'
+```
+
+Если ssl на Postgres не настроен, то добавить sslmode=disable
+
+```bash
+./cmd/server/server -d 'postgres://login:password@host:port/db_name?sslmode=disable' -s '/pass/to/file/storage'
+```
+
+### Параметры
+
+| Переменная окружения | Параметр командной строки | Значение по умолчанию                      | Описание                            | 
+|----------------------|---------------------------|--------------------------------------------|-------------------------------------|
+| `SERVER_ADDRESS`     | `-a`                      | `localhost:8080`                           | Адрес и порт для запуска сервера    |
+| `DATABASE_URI`       | `-d`                      | ``                                         | URL для доступа к базе данных       |
+| `JWT_SECRET`         | `-j`                      | Если не задан, то генерирруетсся случайный | Секрет для генерации                |
+| `LOG_LEVEL`          | `-l`                      | `info`                                     | Уровень логирования                 |
+| `LOCAL_STORAGE_PATH` | `-s`                      | `storage`                                  | Каталог для сохранения аудио файлов |
