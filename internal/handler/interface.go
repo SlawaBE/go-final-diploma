@@ -28,3 +28,7 @@ type StorageService interface {
 	Save(r io.Reader) (string, error)
 	// Load(key, ???) error
 }
+
+type MeetingEnqueuer interface {
+	Enqueue(ctx context.Context, meetingID uint64) error
+}

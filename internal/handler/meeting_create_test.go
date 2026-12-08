@@ -69,6 +69,15 @@ func (m *MockStorageService) Save(r io.Reader) (string, error) {
 	return args.String(0), args.Error(1)
 }
 
+type MockMeetingEnqueuer struct {
+	mock.Mock
+}
+
+func (m *MockMeetingEnqueuer) Enqueue(ctx context.Context, meetingID uint64) error {
+	args := m.Called(ctx, meetingID)
+	return args.Error(0)
+}
+
 func buildMultipartBody(t *testing.T, fields map[string]string, fileName string, fileContent []byte) (*bytes.Buffer, string) {
 	t.Helper()
 
@@ -98,7 +107,8 @@ func withUserID(r *http.Request, userID uint64) *http.Request {
 func TestCreateMeetingHandler_MethodNotAllowed(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
-	h := NewCreateMeetingHandler(repo, storage)
+	enqueuer := new(MockMeetingEnqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer)
 
 	req := httptest.NewRequest(http.MethodGet, "/meetings", nil)
 	rec := httptest.NewRecorder()
@@ -116,7 +126,8 @@ func TestCreateMeetingHandler_MethodNotAllowed(t *testing.T) {
 func TestCreateMeetingHandler_Unauthorized(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
-	h := NewCreateMeetingHandler(repo, storage)
+	enqueuer := new(MockMeetingEnqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer)
 
 	req := httptest.NewRequest(http.MethodPost, "/meetings", nil)
 	rec := httptest.NewRecorder()
@@ -131,7 +142,8 @@ func TestCreateMeetingHandler_Unauthorized(t *testing.T) {
 func TestCreateMeetingHandler_ParseMultipartError(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
-	h := NewCreateMeetingHandler(repo, storage)
+	enqueuer := new(MockMeetingEnqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer)
 
 	req := httptest.NewRequest(http.MethodPost, "/meetings", strings.NewReader("not multipart"))
 	req.Header.Set("Content-Type", "application/json")
@@ -148,7 +160,8 @@ func TestCreateMeetingHandler_ParseMultipartError(t *testing.T) {
 func TestCreateMeetingHandler_NoFile(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
-	h := NewCreateMeetingHandler(repo, storage)
+	enqueuer := new(MockMeetingEnqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer)
 
 	body, contentType := buildMultipartBody(t, map[string]string{
 		"title":       "Test",
@@ -171,12 +184,14 @@ func TestCreateMeetingHandler_StorageError(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
 
+	enqueuer := new(MockMeetingEnqueuer)
+
 	storage.
 		On("Save", mock.Anything).
 		Return("", errors.New("disk full")).
 		Once()
 
-	h := NewCreateMeetingHandler(repo, storage)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer)
 
 	body, contentType := buildMultipartBody(t, map[string]string{
 		"title": "Test",
@@ -200,6 +215,8 @@ func TestCreateMeetingHandler_RepositoryError(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
 
+	enqueuer := new(MockMeetingEnqueuer)
+
 	storage.
 		On("Save", mock.Anything).
 		Return("saved-key", nil).
@@ -210,7 +227,7 @@ func TestCreateMeetingHandler_RepositoryError(t *testing.T) {
 		Return(uint64(0), errors.New("db error")).
 		Once()
 
-	h := NewCreateMeetingHandler(repo, storage)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer)
 
 	body, contentType := buildMultipartBody(t, map[string]string{
 		"title": "Test",
@@ -242,6 +259,7 @@ func TestCreateMeetingHandler_Success(t *testing.T) {
 
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
+	enqueuer := new(MockMeetingEnqueuer)
 
 	// Проверяем содержимое файла, дошедшего до storage
 	storage.
@@ -264,7 +282,13 @@ func TestCreateMeetingHandler_Success(t *testing.T) {
 		Return(meetingID, nil).
 		Once()
 
-	h := NewCreateMeetingHandler(repo, storage)
+	// Задача обработки ставится после успешного создания встречи
+	enqueuer.
+		On("Enqueue", mock.Anything, meetingID).
+		Return(nil).
+		Once()
+
+	h := NewCreateMeetingHandler(repo, storage, enqueuer)
 
 	body, contentType := buildMultipartBody(t, map[string]string{
 		"title":       title,
@@ -287,6 +311,49 @@ func TestCreateMeetingHandler_Success(t *testing.T) {
 
 	repo.AssertExpectations(t)
 	storage.AssertExpectations(t)
+	enqueuer.AssertExpectations(t)
+}
+
+func TestCreateMeetingHandler_EnqueueErrorDoesNotFailResponse(t *testing.T) {
+	repo := new(MockMeetingRepository)
+	storage := new(MockStorageService)
+	enqueuer := new(MockMeetingEnqueuer)
+
+	storage.
+		On("Save", mock.Anything).
+		Return("saved-key", nil).
+		Once()
+
+	repo.
+		On("Create", mock.Anything, mock.Anything).
+		Return(uint64(7), nil).
+		Once()
+
+	enqueuer.
+		On("Enqueue", mock.Anything, uint64(7)).
+		Return(errors.New("queue full")).
+		Once()
+
+	h := NewCreateMeetingHandler(repo, storage, enqueuer)
+
+	body, contentType := buildMultipartBody(t, map[string]string{"title": "Test"}, "audio.mp3", []byte("audio data"))
+
+	req := httptest.NewRequest(http.MethodPost, "/meetings", body)
+	req.Header.Set("Content-Type", contentType)
+	req = withUserID(req, 1)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	var resp model.MeetingCreateResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, uint64(7), resp.ID)
+
+	repo.AssertExpectations(t)
+	storage.AssertExpectations(t)
+	enqueuer.AssertExpectations(t)
 }
 
 // Табличный тест на статусы — удобно расширять
@@ -347,11 +414,12 @@ func TestCreateMeetingHandler_ErrorStatuses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := new(MockMeetingRepository)
 			storage := new(MockStorageService)
+			enqueuer := new(MockMeetingEnqueuer)
 			if tc.setupMocks != nil {
 				tc.setupMocks(repo, storage)
 			}
 
-			h := NewCreateMeetingHandler(repo, storage)
+			h := NewCreateMeetingHandler(repo, storage, enqueuer)
 
 			var req *http.Request
 			if tc.buildBody != nil {

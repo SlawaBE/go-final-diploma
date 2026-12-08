@@ -2,8 +2,10 @@ package handler
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 
+	"github.com/SlawaBE/go-final-diploma/internal/logger"
 	"github.com/SlawaBE/go-final-diploma/internal/model"
 	"github.com/SlawaBE/go-final-diploma/internal/service"
 )
@@ -11,12 +13,14 @@ import (
 type CreateMeetingHandler struct {
 	repository MeetingRepository
 	storage    StorageService
+	enqueuer   MeetingEnqueuer
 }
 
-func NewCreateMeetingHandler(repository MeetingRepository, storage StorageService) *CreateMeetingHandler {
+func NewCreateMeetingHandler(repository MeetingRepository, storage StorageService, enqueuer MeetingEnqueuer) *CreateMeetingHandler {
 	return &CreateMeetingHandler{
 		repository: repository,
 		storage:    storage,
+		enqueuer:   enqueuer,
 	}
 }
 
@@ -64,6 +68,14 @@ func (h *CreateMeetingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		http.Error(w, "error create meeting: "+err.Error(), http.StatusInternalServerError)
 		return
+	}
+
+	if err = h.enqueuer.Enqueue(r.Context(), meetingID); err != nil {
+		logger.Log.Error(
+			"error enqueue meeting processing",
+			slog.Uint64("meetingID", meetingID),
+			logger.Err(err),
+		)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

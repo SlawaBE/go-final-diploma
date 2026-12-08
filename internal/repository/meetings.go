@@ -45,7 +45,113 @@ const (
 		JOIN meetings m ON m.id = t.meeting_id
 		WHERE t.meeting_id = $1 AND m.user_id = $2
 	`
+	selectTranscriptByMeeting = `
+		SELECT id, meeting_id, full_text, created_at
+		FROM meeting_transcripts
+		WHERE meeting_id = $1
+	`
+	selectSummaryByMeeting = `
+		SELECT id, meeting_id, summary, created_at
+		FROM meeting_summaries
+		WHERE meeting_id = $1
+	`
+	selectSummaryByMeetingAndUser = `
+		SELECT s.id, s.meeting_id, s.summary, s.created_at
+		FROM meeting_summaries s
+		JOIN meetings m ON m.id = s.meeting_id
+		WHERE s.meeting_id = $1 AND m.user_id = $2
+	`
+	updateMeetingStatus = `
+		UPDATE meetings
+		SET status = $2, error_message = $3, updated_at = now()
+		WHERE id = $1
+	`
+	// Соотношение 1:1 с встречей (uq_transcripts_meeting / uq_summaries_meeting):
+	// при повторной обработке текст перезаписывается, id сохраняется.
+	insertMeetingTranscript = `
+		INSERT INTO meeting_transcripts (meeting_id, full_text)
+		VALUES ($1, $2)
+		ON CONFLICT (meeting_id)
+		DO UPDATE SET full_text = EXCLUDED.full_text, created_at = now()
+	`
+	insertMeetingSummary = `
+		INSERT INTO meeting_summaries (meeting_id, summary)
+		VALUES ($1, $2)
+		ON CONFLICT (meeting_id)
+		DO UPDATE SET summary = EXCLUDED.summary, created_at = now()
+	`
+	// Используется частичным индексом idx_meetings_status.
+	selectActiveMeetings = `
+		SELECT m.id, m.status, (t.id IS NOT NULL) AS has_transcript, (s.id IS NOT NULL) AS has_summary
+		FROM meetings m
+		LEFT JOIN meeting_transcripts t ON t.meeting_id = m.id
+		LEFT JOIN meeting_summaries s ON s.meeting_id = m.id
+		WHERE m.status IN ('created','processing','transcribed','summarized')
+	`
 )
+
+func (r *MeetingRepository) ListActiveMeetings(ctx context.Context) ([]model.ActiveMeeting, error) {
+	meetings := make([]model.ActiveMeeting, 0)
+	rows, err := r.db.QueryContext(ctx, selectActiveMeetings)
+	if err != nil {
+		logger.Log.Error("error query active meetings", logger.Err(err))
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var meeting model.ActiveMeeting
+		if err = rows.Scan(&meeting.ID, &meeting.Status, &meeting.HasTranscript, &meeting.HasSummary); err != nil {
+			logger.Log.Error("error scan active meeting", logger.Err(err))
+			return nil, err
+		}
+		meetings = append(meetings, meeting)
+	}
+
+	err = rows.Err()
+	if err != nil {
+		logger.Log.Error("error get active meetings", logger.Err(err))
+		return nil, err
+	}
+	return meetings, nil
+}
+
+func (r *MeetingRepository) UpdateStatus(ctx context.Context, id uint64, status model.MeetingStatus, errorMessage *string) error {
+	if _, err := r.db.ExecContext(ctx, updateMeetingStatus, id, status, errorMessage); err != nil {
+		logger.Log.Error(
+			"error update meeting status",
+			slog.Uint64("id", id),
+			slog.String("status", string(status)),
+			logger.Err(err),
+		)
+		return err
+	}
+	return nil
+}
+
+func (r *MeetingRepository) SaveTranscript(ctx context.Context, meetingID uint64, text string) error {
+	if _, err := r.db.ExecContext(ctx, insertMeetingTranscript, meetingID, text); err != nil {
+		logger.Log.Error(
+			"error save meeting transcript",
+			slog.Uint64("meetingID", meetingID),
+			logger.Err(err),
+		)
+		return err
+	}
+	return nil
+}
+
+func (r *MeetingRepository) SaveSummary(ctx context.Context, meetingID uint64, text string) error {
+	if _, err := r.db.ExecContext(ctx, insertMeetingSummary, meetingID, text); err != nil {
+		logger.Log.Error(
+			"error save meeting summary",
+			slog.Uint64("meetingID", meetingID),
+			logger.Err(err),
+		)
+		return err
+	}
+	return nil
+}
 
 func (r *MeetingRepository) ListByUser(ctx context.Context, userID uint64) ([]model.MeetingEntity, error) {
 	meetings := make([]model.MeetingEntity, 0)
@@ -152,9 +258,55 @@ func (r *MeetingRepository) GetTranscriptByMeetingAndUser(ctx context.Context, m
 	return &transcript, nil
 }
 
+func (r *MeetingRepository) GetTranscriptByMeeting(ctx context.Context, meetingID uint64) (*model.MeetingTranscriptEntity, error) {
+	var transcript model.MeetingTranscriptEntity
+	err := r.db.QueryRowContext(ctx, selectTranscriptByMeeting, meetingID).Scan(
+		&transcript.ID,
+		&transcript.MeetingID,
+		&transcript.FullText,
+		&transcript.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		logger.Log.Error(
+			"error get transcript by meeting",
+			slog.Uint64("meetingID", meetingID),
+			logger.Err(err),
+		)
+		return nil, err
+	}
+
+	return &transcript, nil
+}
+
+func (r *MeetingRepository) GetSummaryByMeeting(ctx context.Context, meetingID uint64) (*model.MeetingSummaryEntity, error) {
+	var summary model.MeetingSummaryEntity
+	err := r.db.QueryRowContext(ctx, selectSummaryByMeeting, meetingID).Scan(
+		&summary.ID,
+		&summary.MeetingID,
+		&summary.Summary,
+		&summary.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		logger.Log.Error(
+			"error get summary by meeting",
+			slog.Uint64("meetingID", meetingID),
+			logger.Err(err),
+		)
+		return nil, err
+	}
+
+	return &summary, nil
+}
+
 func (r *MeetingRepository) GetSummaryByMeetingAndUser(ctx context.Context, meetingID, userID uint64) (*model.MeetingSummaryEntity, error) {
 	var summary model.MeetingSummaryEntity
-	err := r.db.QueryRowContext(ctx, selectTranscriptByMeetingAndUser, meetingID, userID).Scan(
+	err := r.db.QueryRowContext(ctx, selectSummaryByMeetingAndUser, meetingID, userID).Scan(
 		&summary.ID,
 		&summary.MeetingID,
 		&summary.Summary,

@@ -46,6 +46,13 @@ type MeetingEntity struct {
 	UpdatedAt pgtype.Timestamptz
 }
 
+type ActiveMeeting struct {
+	ID            uint64
+	Status        MeetingStatus
+	HasTranscript bool
+	HasSummary    bool
+}
+
 type MeetingTranscriptEntity struct {
 	ID        uint64
 	MeetingID uint64

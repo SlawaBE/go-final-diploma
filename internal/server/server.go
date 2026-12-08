@@ -16,6 +16,7 @@ import (
 	"github.com/SlawaBE/go-final-diploma/internal/handler"
 	"github.com/SlawaBE/go-final-diploma/internal/logger"
 	"github.com/SlawaBE/go-final-diploma/internal/middleware"
+	"github.com/SlawaBE/go-final-diploma/internal/processor"
 	"github.com/SlawaBE/go-final-diploma/internal/repository"
 	"github.com/SlawaBE/go-final-diploma/internal/service"
 	"github.com/SlawaBE/go-final-diploma/internal/storage"
@@ -49,13 +50,25 @@ func (a *App) Run(config config.Config) error {
 		return fmt.Errorf("error create local storage: %w", err)
 	}
 
-	var r http.Handler = a.initRouter(database, config, fileStorage)
+	appCtx, appCtxStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer appCtxStop()
+
+	processor := a.initProcessor(database, config)
+	processor.Start(appCtx)
+	go func() {
+		if err := processor.Recover(appCtx); err != nil {
+			logger.Log.Error("Error recovering unfinished meetings", logger.Err(err))
+		}
+	}()
+	defer func() {
+		logger.Log.Info("Waiting for processing workers to finish")
+		processor.Wait()
+	}()
+
+	var r http.Handler = a.initRouter(database, config, fileStorage, processor)
 	r = middleware.GZip(r)
 	r = middleware.RequestLogger(r)
 	logger.Log.Info("Router has been initialized")
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	a.httpServer = &http.Server{
 		Addr:    config.ServerAddress,
@@ -69,10 +82,8 @@ func (a *App) Run(config config.Config) error {
 		}
 	}()
 
-	<-ctx.Done()
+	<-appCtx.Done()
 	logger.Log.Info("Graceful shutdown")
-
-	stop()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutdownCancel()
@@ -112,7 +123,19 @@ func (a *App) initDatabase(config config.Config) (*sql.DB, error) {
 	return database, nil
 }
 
-func (a *App) initRouter(database *sql.DB, config config.Config, storage handler.StorageService) *http.ServeMux {
+func (a *App) initProcessor(database *sql.DB, config config.Config) *processor.Processor {
+	mr := repository.NewMeetingRepository(database)
+
+	return processor.NewProcessor(
+		mr,
+		&processor.StubTranscriber{},
+		&processor.StubSummarizer{},
+		config.WorkersCount,
+		config.QueueSize,
+	)
+}
+
+func (a *App) initRouter(database *sql.DB, config config.Config, storage handler.StorageService, proc *processor.Processor) *http.ServeMux {
 	r := http.NewServeMux()
 
 	if config.JWTSecret == "" {
@@ -130,7 +153,7 @@ func (a *App) initRouter(database *sql.DB, config config.Config, storage handler
 	logoutHandler := handler.NewLogoutHandler()
 
 	meetingListHandler := handler.NewListMeetingsHandler(mr)
-	meetingCreateHandler := handler.NewCreateMeetingHandler(mr, storage)
+	meetingCreateHandler := handler.NewCreateMeetingHandler(mr, storage, proc)
 	meetingGetHandler := handler.NewMeetingGetHandler(mr)
 	meetingGetTranscriptHandler := handler.NewMeetingGetTranscriptHandler(mr)
 	meetingGetSummaryHandler := handler.NewMeetingGetSummaryHandler(mr)
