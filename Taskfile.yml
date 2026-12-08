@@ -6,12 +6,14 @@ vars:
   EXE:
     sh: go env GOOS | grep -q windows && echo .exe || echo ""
   SERVER_BINARY: cmd/server/server{{.EXE}}
+  WHISPER_STUB_BINARY: cmd/whisper-stub/whisper-stub{{.EXE}}
 
 tasks:
   clean:
     desc: Clean
     cmds:
       - rm -f {{.SERVER_BINARY}}
+      - rm -f {{.WHISPER_STUB_BINARY}}
 
   fmt:
     desc: Format
@@ -32,10 +34,24 @@ tasks:
     generates:
       - "{{.SERVER_BINARY}}"
 
+  build-whisper-stub:
+    desc: Build whisper stub
+    cmds:
+      - >
+        go build -o {{.WHISPER_STUB_BINARY}} ./cmd/whisper-stub/
+    sources:
+      - 'cmd/whisper-stub/*.go'
+      - 'internal/whisperstub/*.go'
+      - 'go.mod'
+      - 'go.sum'
+    generates:
+      - "{{.WHISPER_STUB_BINARY}}"
+
   build:
     desc: Build all binaries
     deps:
       - build-server
+      - build-whisper-stub
 
   test:
     desc: Run tests

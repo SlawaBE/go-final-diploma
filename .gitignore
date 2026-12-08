@@ -14,6 +14,8 @@
 # Binaries
 cmd/server/main
 cmd/server/server
+cmd/whisper-stub/main
+cmd/whisper-stub/whisper-stub
 
 # Dependency directories (remove the comment below to include it)
 vendor/
