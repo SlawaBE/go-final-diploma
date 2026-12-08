@@ -64,13 +64,8 @@ func logClose(op string, err error) {
 }
 
 // whisperInferenceResponse — ответ whisper.cpp server на response_format=json:
-// {"result": {"text": ..., "transcription": [...]}}. Сегменты в whisper.cpp
-// сериализуются позиционным массивом [timestamps, offsets, text].
 type whisperInferenceResponse struct {
-	Result struct {
-		Text          string            `json:"text"`
-		Transcription []json.RawMessage `json:"transcription"`
-	} `json:"result"`
+	Text     string            `json:"text"`    
 }
 
 func (t *WhisperTranscriber) Transcribe(ctx context.Context, meetingID uint64) (string, error) {
@@ -215,75 +210,9 @@ func decodeInferenceResponse(body io.Reader) (string, error) {
 		return "", fmt.Errorf("decode whisper response: %w", err)
 	}
 
-	if decoded.Result.Text != "" {
-		return decoded.Result.Text, nil
-	}
-
-	//TODO перепроверить эту часть на реальном ответе Whisper-server, есть сомнения
-	parts := make([]string, 0, len(decoded.Result.Transcription))
-	for _, raw := range flattenSegments(decoded.Result.Transcription) {
-		if text := transcriptionText(raw); text != "" {
-			parts = append(parts, text)
-		}
-	}
-	if len(parts) == 0 {
+	if decoded.Text == "" {
 		return "", errors.New("empty whisper response")
 	}
-	return strings.Join(parts, " "), nil
-}
 
-// flattenSegments раскладывает вложенные массивы сегментов whisper.cpp
-// в плоский список кандидатов на текст: массив с тремя и более элементами
-// (позиционный сегмент [timestamps, offsets, text, ...]) или элементы
-// вложенных массивов; объекты-кандидаты проходят как есть.
-func flattenSegments(raws []json.RawMessage) []json.RawMessage {
-	flat := make([]json.RawMessage, 0, len(raws))
-	for _, raw := range raws {
-		var positional []json.RawMessage
-		if err := json.Unmarshal(raw, &positional); err == nil {
-			if len(positional) >= 3 {
-				flat = append(flat, positional[2])
-				continue
-			}
-			flat = append(flat, flattenSegments(positional)...)
-			continue
-		}
-		flat = append(flat, raw)
-	}
-	return flat
-}
-
-// transcriptionText извлекает текст из элемента после flattenSegments:
-// объект {"text": ...} (в т.ч. с вложенным {"result": {"text": ...}}),
-// массив [timestamps, offsets, text, ...] с text третьим элементом
-// или готовая JSON-строка.
-func transcriptionText(raw json.RawMessage) string {
-	var obj struct {
-		Text   string `json:"text"`
-		Result struct {
-			Text string `json:"text"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(raw, &obj); err == nil {
-		if obj.Text != "" {
-			return obj.Text
-		}
-		return obj.Result.Text
-	}
-
-	var positional []json.RawMessage
-	if err := json.Unmarshal(raw, &positional); err == nil {
-		if len(positional) >= 3 {
-			var text string
-			if err := json.Unmarshal(positional[2], &text); err == nil {
-				return text
-			}
-		}
-	}
-
-	var text string
-	if err := json.Unmarshal(raw, &text); err == nil {
-		return text
-	}
-	return ""
+	return decoded.Text, nil
 }

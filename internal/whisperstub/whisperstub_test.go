@@ -80,15 +80,9 @@ func TestInferenceDefaultFormatIsJSON(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
 
-	var payload map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
-	result, ok := payload["result"].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, "transcribe", result["task"])
-	require.Equal(t, "ru", result["language"])
-	transcription, ok := result["transcription"].([]any)
-	require.True(t, ok)
-	require.Len(t, transcription, 1)
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	require.Equal(t, testText, result["text"])
 }
 
 func TestInferenceJSONTranslate(t *testing.T) {
@@ -99,23 +93,20 @@ func TestInferenceJSONTranslate(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	var payload map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
-	result := payload["result"].(map[string]any)
-	require.Equal(t, "translate", result["task"])
-	require.Equal(t, "en", result["language"])
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
 	require.Equal(t, testText, result["text"])
 }
 
 func TestInferenceCustomLanguage(t *testing.T) {
 	rec := httptest.NewRecorder()
 	newTestHandler(Options{}).ServeHTTP(rec, inferenceRequest(t, map[string]string{
-		"language": "en",
+		"language":        "en",
+		"response_format": "verbose_json",
 	}))
 
-	var payload map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
-	result := payload["result"].(map[string]any)
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
 	require.Equal(t, "en", result["language"])
 }
 

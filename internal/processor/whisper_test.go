@@ -43,7 +43,7 @@ func newTestWhisper(t *testing.T, server string, audio io.Reader) *WhisperTransc
 	return tr
 }
 
-const jsonTextResponse = `{"result":{"language":"ru","text":"привет мир"}}`
+const jsonTextResponse = `{"language":"ru","text":"привет мир"}`
 
 func TestWhisperTranscriber_Success(t *testing.T) {
 	var (
@@ -100,45 +100,6 @@ func TestWhisperTranscriber_Success(t *testing.T) {
 	}
 	if gotFields["temperature"] != "0" || gotFields["response_format"] != "json" {
 		t.Errorf("неожиданные поля формы: %v", gotFields)
-	}
-}
-
-func TestWhisperTranscriber_TranscriptionSegments(t *testing.T) {
-	// whisper.cpp отдаёт сегменты позиционным массивом [timestamps, offsets, text],
-	// остальные серверы — объектом {"text": ...}; поддерживаются оба варианта.
-	for _, tc := range []struct {
-		name string
-		body string
-	}{
-		{
-			name: "positional",
-			body: `{"result":{"transcription":[[[0.0,2.5],[0,250],"раз "],[[2.5,5.0],[250,500],"два"]]}}`,
-		},
-		{
-			name: "object",
-			body: `{"result":{"transcription":[{"text":"раз "},{"text":"два"}]}}`,
-		},
-		{
-			// Реальный формат whisper.cpp: массив сегментов, каждый —
-			// объект с text/timestamps/offsets.
-			name: "whisper.cpp array of segment objects",
-			body: `{"result":{"transcription":[[{"offsets":{"from":0,"to":250},"text":"раз ","timestamps":{"from":0,"to":2.5}},{"offsets":{"from":250,"to":500},"text":"два","timestamps":{"from":2.5,"to":5.0}}]]}}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer srv.Close()
-
-			text, err := newTestWhisper(t, srv.URL, strings.NewReader("a")).Transcribe(context.Background(), 1)
-			if err != nil {
-				t.Fatalf("Transcribe: unexpected error: %v", err)
-			}
-			if text != "раз  два" {
-				t.Errorf("ожидался %q, получен %q", "раз  два", text)
-			}
-		})
 	}
 }
 
