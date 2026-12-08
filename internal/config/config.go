@@ -27,6 +27,8 @@ type Config struct {
 	WorkersCount     int    `env:"WORKERS_COUNT"`
 	QueueSize        int    `env:"WORKERS_QUEUE_SIZE"`
 	WhisperURL       string `env:"WHISPER_URL"`
+	OllamaURL        string `env:"OLLAMA_URL"`
+	OllamaModel      string `env:"OLLAMA_MODEL"`
 }
 
 func ReadConfig() (Config, error) {
@@ -40,6 +42,8 @@ func ReadConfig() (Config, error) {
 	flag.IntVar(&config.WorkersCount, "w", defaultWorkersCount, "workers count per processing pool")
 	flag.IntVar(&config.QueueSize, "q", defaultQueueSize, "processing queue size")
 	flag.StringVar(&config.WhisperURL, "whisper-url", "", "whisper server url with scheme (http://host:port); stub transcriber is used when empty")
+	flag.StringVar(&config.OllamaURL, "ollama-url", "", "ollama server url with scheme (http://host:port); stub summarizer is used when empty")
+	flag.StringVar(&config.OllamaModel, "ollama-model", "", "ollama model name, required when ollama url is set")
 
 	flag.Parse()
 
@@ -49,9 +53,17 @@ func ReadConfig() (Config, error) {
 	}
 
 	if config.WhisperURL != "" {
-		parsed, err := url.Parse(config.WhisperURL)
-		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return config, fmt.Errorf("invalid whisper url %q: expected absolute http(s) url with scheme", config.WhisperURL)
+		if err := validateHTTPURL("whisper", config.WhisperURL); err != nil {
+			return config, err
+		}
+	}
+
+	if config.OllamaURL != "" {
+		if err := validateHTTPURL("ollama", config.OllamaURL); err != nil {
+			return config, err
+		}
+		if config.OllamaModel == "" {
+			return config, fmt.Errorf("ollama model is required when ollama url is set")
 		}
 	}
 
@@ -64,4 +76,14 @@ func ReadConfig() (Config, error) {
 	}
 
 	return config, nil
+}
+
+// validateHTTPURL проверяет, что raw — абсолютный http(s) url с хостом.
+// name используется в тексте ошибки для идентификации параметра.
+func validateHTTPURL(name, raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return fmt.Errorf("invalid %s url %q: expected absolute http(s) url with scheme", name, raw)
+	}
+	return nil
 }

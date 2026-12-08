@@ -44,6 +44,11 @@ const (
 		FROM meetings
 		WHERE id = $1
 	`
+	selectMeetingMetaByID = `
+		SELECT title, description
+		FROM meetings
+		WHERE id = $1
+	`
 	selectTranscriptByMeetingAndUser = `
 		SELECT t.id, t.meeting_id, t.full_text, t.created_at
 		FROM meeting_transcripts t
@@ -223,6 +228,26 @@ func (r *MeetingRepository) GetAudioKeyByID(ctx context.Context, id uint64) (str
 		return "", err
 	}
 	return audioKey, nil
+}
+
+// GetMeetingMetaByID возвращает title/description встречи по id,
+// без проверки владельца.
+func (r *MeetingRepository) GetMeetingMetaByID(ctx context.Context, id uint64) (string, *string, error) {
+	var title string
+	var description *string
+	err := r.db.QueryRowContext(ctx, selectMeetingMetaByID, id).Scan(&title, &description)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil, ErrNotFound
+		}
+		logger.Log.Error(
+			"error get meeting meta by id",
+			slog.Uint64("id", id),
+			logger.Err(err),
+		)
+		return "", nil, err
+	}
+	return title, description, nil
 }
 
 func (r *MeetingRepository) GetByIDAndUser(ctx context.Context, id, userID uint64) (*model.MeetingEntity, error) {

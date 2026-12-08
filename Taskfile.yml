@@ -7,6 +7,7 @@ vars:
     sh: go env GOOS | grep -q windows && echo .exe || echo ""
   SERVER_BINARY: cmd/server/server{{.EXE}}
   WHISPER_STUB_BINARY: cmd/whisper-stub/whisper-stub{{.EXE}}
+  OLLAMA_STUB_BINARY: cmd/ollama-stub/ollama-stub{{.EXE}}
 
 tasks:
   clean:
@@ -14,6 +15,7 @@ tasks:
     cmds:
       - rm -f {{.SERVER_BINARY}}
       - rm -f {{.WHISPER_STUB_BINARY}}
+      - rm -f {{.OLLAMA_STUB_BINARY}}
 
   fmt:
     desc: Format
@@ -47,11 +49,25 @@ tasks:
     generates:
       - "{{.WHISPER_STUB_BINARY}}"
 
+  build-ollama-stub:
+    desc: Build ollama stub
+    cmds:
+      - >
+        go build -o {{.OLLAMA_STUB_BINARY}} ./cmd/ollama-stub/
+    sources:
+      - 'cmd/ollama-stub/*.go'
+      - 'internal/ollamastub/*.go'
+      - 'go.mod'
+      - 'go.sum'
+    generates:
+      - "{{.OLLAMA_STUB_BINARY}}"
+
   build:
     desc: Build all binaries
     deps:
       - build-server
       - build-whisper-stub
+      - build-ollama-stub
 
   test:
     desc: Run tests

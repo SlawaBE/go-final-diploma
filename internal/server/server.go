@@ -134,10 +134,18 @@ func (a *App) initProcessor(database *sql.DB, config config.Config, fileStorage 
 		logger.Log.Warn("Whisper url is not set. using stub transcriber")
 	}
 
+	var summarizer processor.Summarizer = &processor.StubSummarizer{}
+	if config.OllamaURL != "" {
+		summarizer = processor.NewOllamaSummarizer(mr, config.OllamaURL, config.OllamaModel)
+		logger.Log.Info("Using ollama server for summarization", "url", config.OllamaURL, "model", config.OllamaModel)
+	} else {
+		logger.Log.Warn("Ollama url is not set. using stub summarizer")
+	}
+
 	return processor.NewProcessor(
 		mr,
 		transcriber,
-		&processor.StubSummarizer{},
+		summarizer,
 		config.WorkersCount,
 		config.QueueSize,
 	)
