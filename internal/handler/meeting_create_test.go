@@ -69,6 +69,14 @@ func (m *MockStorageService) Save(r io.Reader) (string, error) {
 	return args.String(0), args.Error(1)
 }
 
+func (m *MockStorageService) Load(key string) (io.ReadCloser, error) {
+	args := m.Called(key)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(io.ReadCloser), args.Error(1)
+}
+
 type MockMeetingEnqueuer struct {
 	mock.Mock
 }

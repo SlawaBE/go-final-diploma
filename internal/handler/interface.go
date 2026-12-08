@@ -26,7 +26,7 @@ type MeetingRepository interface {
 
 type StorageService interface {
 	Save(r io.Reader) (string, error)
-	// Load(key, ???) error
+	Load(key string) (io.ReadCloser, error)
 }
 
 type MeetingEnqueuer interface {

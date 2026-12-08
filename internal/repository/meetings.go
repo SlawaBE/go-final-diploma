@@ -39,6 +39,11 @@ const (
 		FROM meetings
 		WHERE id = $1 AND user_id = $2
 	`
+	selectAudioKeyByID = `
+		SELECT audio_key
+		FROM meetings
+		WHERE id = $1
+	`
 	selectTranscriptByMeetingAndUser = `
 		SELECT t.id, t.meeting_id, t.full_text, t.created_at
 		FROM meeting_transcripts t
@@ -201,6 +206,23 @@ func (r *MeetingRepository) Create(ctx context.Context, p model.CreateMeetingReq
 	}
 
 	return id, nil
+}
+
+func (r *MeetingRepository) GetAudioKeyByID(ctx context.Context, id uint64) (string, error) {
+	var audioKey string
+	err := r.db.QueryRowContext(ctx, selectAudioKeyByID, id).Scan(&audioKey)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		logger.Log.Error(
+			"error get audio key by meeting id",
+			slog.Uint64("id", id),
+			logger.Err(err),
+		)
+		return "", err
+	}
+	return audioKey, nil
 }
 
 func (r *MeetingRepository) GetByIDAndUser(ctx context.Context, id, userID uint64) (*model.MeetingEntity, error) {

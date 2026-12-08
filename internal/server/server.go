@@ -53,7 +53,7 @@ func (a *App) Run(config config.Config) error {
 	appCtx, appCtxStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer appCtxStop()
 
-	processor := a.initProcessor(database, config)
+	processor := a.initProcessor(database, config, fileStorage)
 	processor.Start(appCtx)
 	go func() {
 		if err := processor.Recover(appCtx); err != nil {
@@ -123,12 +123,20 @@ func (a *App) initDatabase(config config.Config) (*sql.DB, error) {
 	return database, nil
 }
 
-func (a *App) initProcessor(database *sql.DB, config config.Config) *processor.Processor {
+func (a *App) initProcessor(database *sql.DB, config config.Config, fileStorage handler.StorageService) *processor.Processor {
 	mr := repository.NewMeetingRepository(database)
+
+	var transcriber processor.Transcriber = &processor.StubTranscriber{}
+	if config.WhisperURL != "" {
+		transcriber = processor.NewWhisperTranscriber(mr, fileStorage, config.WhisperURL)
+		logger.Log.Info("Using whisper server for transcription", "url", config.WhisperURL)
+	} else {
+		logger.Log.Warn("Whisper url is not set. using stub transcriber")
+	}
 
 	return processor.NewProcessor(
 		mr,
-		&processor.StubTranscriber{},
+		transcriber,
 		&processor.StubSummarizer{},
 		config.WorkersCount,
 		config.QueueSize,

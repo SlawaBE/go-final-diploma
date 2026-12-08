@@ -1,11 +1,15 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"uuid"
+
+	"github.com/SlawaBE/go-final-diploma/internal/logger"
 )
 
 type LocalStorage struct {
@@ -48,15 +52,45 @@ func (s *LocalStorage) Save(r io.Reader) (string, error) {
 	}
 
 	if _, err := io.Copy(f, r); err != nil {
-		_ = f.Close()
-		_ = os.Remove(dstPath)
+		logClose("storage file", f.Close())
+		logRemovePartial(dstPath)
 		return "", fmt.Errorf("write file %q: %w", dstPath, err)
 	}
 
 	if err := f.Close(); err != nil {
-		_ = os.Remove(dstPath)
+		logRemovePartial(dstPath)
 		return "", fmt.Errorf("close file %q: %w", dstPath, err)
 	}
 
 	return name, nil
+}
+
+func logClose(op string, err error) {
+	if err != nil {
+		logger.Log.Warn("close failed", "op", op, logger.Err(err))
+	}
+}
+
+// logRemovePartial удаляет недописанный файл; ошибку удаления логируем,
+// но не считаем её фатальной — основная ошибка уже вернётся вызывающему.
+func logRemovePartial(path string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logger.Log.Warn("remove partial file failed", "path", path, logger.Err(err))
+	}
+}
+
+// Load открывает файл по ключу для потокового чтения.
+// Ключ — серверное имя файла (uuid без разделителей пути),
+// любые пути и . / .. отклоняются как попытка path traversal.
+func (s *LocalStorage) Load(key string) (io.ReadCloser, error) {
+	if key == "" || key == "." || key == ".." || filepath.Base(key) != key || strings.ContainsAny(key, `/\`) {
+		return nil, fmt.Errorf("invalid storage key %q", key)
+	}
+
+	f, err := os.Open(filepath.Join(s.Path, key))
+	if err != nil {
+		return nil, fmt.Errorf("open file %q: %w", key, err)
+	}
+
+	return f, nil
 }

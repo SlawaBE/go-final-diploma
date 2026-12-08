@@ -2,6 +2,8 @@ package config
 
 import (
 	"flag"
+	"fmt"
+	"net/url"
 
 	"github.com/caarlos0/env/v11"
 )
@@ -24,6 +26,7 @@ type Config struct {
 	LocalStoragePath string `env:"LOCAL_STORAGE_PATH"`
 	WorkersCount     int    `env:"WORKERS_COUNT"`
 	QueueSize        int    `env:"WORKERS_QUEUE_SIZE"`
+	WhisperURL       string `env:"WHISPER_URL"`
 }
 
 func ReadConfig() (Config, error) {
@@ -36,12 +39,20 @@ func ReadConfig() (Config, error) {
 	flag.StringVar(&config.LocalStoragePath, "s", deafultLocalStoragePath, "local storage path for audio")
 	flag.IntVar(&config.WorkersCount, "w", defaultWorkersCount, "workers count per processing pool")
 	flag.IntVar(&config.QueueSize, "q", defaultQueueSize, "processing queue size")
+	flag.StringVar(&config.WhisperURL, "whisper-url", "", "whisper server url with scheme (http://host:port); stub transcriber is used when empty")
 
 	flag.Parse()
 
 	err := env.Parse(&config)
 	if err != nil {
 		return config, err
+	}
+
+	if config.WhisperURL != "" {
+		parsed, err := url.Parse(config.WhisperURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return config, fmt.Errorf("invalid whisper url %q: expected absolute http(s) url with scheme", config.WhisperURL)
+		}
 	}
 
 	if config.WorkersCount <= 0 {
