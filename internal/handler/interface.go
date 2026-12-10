@@ -23,6 +23,7 @@ type MeetingRepository interface {
 	ListByUser(ctx context.Context, userID uint64) ([]model.MeetingEntity, error)
 	GetTranscriptByMeetingAndUser(ctx context.Context, meetingID, userID uint64) (*model.MeetingTranscriptEntity, error)
 	GetSummaryByMeetingAndUser(ctx context.Context, meetingID, userID uint64) (*model.MeetingSummaryEntity, error)
+	SearchBySummary(ctx context.Context, userID uint64, query string) ([]model.MeetingEntity, error)
 }
 
 type StorageService interface {

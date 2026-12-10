@@ -775,3 +775,93 @@ func TestMeetingRepository_GetByIDAndUser_DBError(t *testing.T) {
 		t.Errorf("ожидания не выполнены: %v", err)
 	}
 }
+
+// ---------- SearchBySummary ----------
+
+func TestMeetingRepository_SearchBySummary_Success(t *testing.T) {
+	repo, mock, cleanup := newTestRepo(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	userID := uint64(42)
+
+	rows := sqlmock.NewRows([]string{
+		"id", "user_id", "title", "description", "audio_key",
+		"audio_size_bytes", "audio_duration_s", "status",
+		"error_message", "created_at", "updated_at",
+	}).AddRow(1, userID, "Встреча 1", "описание", "key-1", int64(1024), int32(60), "completed", nil, nil, nil)
+
+	mock.ExpectQuery(selectMeetingsBySummarySubstring).
+		WithArgs(userID, "проект").
+		WillReturnRows(rows)
+
+	meetings, err := repo.SearchBySummary(ctx, userID, "проект")
+	if err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+	if len(meetings) != 1 {
+		t.Fatalf("ожидалась 1 встреча, получено %d", len(meetings))
+	}
+	if meetings[0].ID != 1 || meetings[0].Status != model.MeetingStatusCompleted {
+		t.Errorf("неверные данные встречи: %+v", meetings[0])
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("ожидания не выполнены: %v", err)
+	}
+}
+
+func TestMeetingRepository_SearchBySummary_EscapesWildcards(t *testing.T) {
+	repo, mock, cleanup := newTestRepo(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	userID := uint64(42)
+
+	rows := sqlmock.NewRows([]string{
+		"id", "user_id", "title", "description", "audio_key",
+		"audio_size_bytes", "audio_duration_s", "status",
+		"error_message", "created_at", "updated_at",
+	})
+
+	mock.ExpectQuery(selectMeetingsBySummarySubstring).
+		WithArgs(userID, `50\%\_\\`).
+		WillReturnRows(rows)
+
+	meetings, err := repo.SearchBySummary(ctx, userID, `50%_\`)
+	if err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+	if len(meetings) != 0 {
+		t.Errorf("ожидался пустой результат, получено %d", len(meetings))
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("ожидания не выполнены: %v", err)
+	}
+}
+
+func TestMeetingRepository_SearchBySummary_DBError(t *testing.T) {
+	repo, mock, cleanup := newTestRepo(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	userID := uint64(7)
+	dbErr := errors.New("db down")
+
+	mock.ExpectQuery(selectMeetingsBySummarySubstring).
+		WithArgs(userID, "запрос").
+		WillReturnError(dbErr)
+
+	meetings, err := repo.SearchBySummary(ctx, userID, "запрос")
+	if err == nil {
+		t.Fatal("ожидалась ошибка")
+	}
+	if !errors.Is(err, dbErr) {
+		t.Errorf("ожидалась исходная ошибка, получено: %v", err)
+	}
+	if meetings != nil {
+		t.Errorf("ожидался nil, получено: %+v", meetings)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("ожидания не выполнены: %v", err)
+	}
+}

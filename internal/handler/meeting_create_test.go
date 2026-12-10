@@ -60,6 +60,14 @@ func (m *MockMeetingRepository) GetSummaryByMeetingAndUser(ctx context.Context, 
 	return args.Get(0).(*model.MeetingSummaryEntity), args.Error(1)
 }
 
+func (m *MockMeetingRepository) SearchBySummary(ctx context.Context, userID uint64, query string) ([]model.MeetingEntity, error) {
+	args := m.Called(ctx, userID, query)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]model.MeetingEntity), args.Error(1)
+}
+
 type MockStorageService struct {
 	mock.Mock
 }

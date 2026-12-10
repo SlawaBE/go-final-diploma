@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strings"
 
 	"github.com/SlawaBE/go-final-diploma/internal/logger"
 	"github.com/SlawaBE/go-final-diploma/internal/model"
@@ -70,6 +71,15 @@ const (
 		FROM meeting_summaries s
 		JOIN meetings m ON m.id = s.meeting_id
 		WHERE s.meeting_id = $1 AND m.user_id = $2
+	`
+	// % и _ в шаблоне экранируются на стороне вызывающего кода; \ служит escape-символом.
+	// ESCAPE записан через E'\\' (в обычном литерале \' съедает backslash по правилу C-строки).
+	selectMeetingsBySummarySubstring = `
+		SELECT m.id, m.user_id, m.title, m.description, m.audio_key, m.audio_size_bytes, m.audio_duration_s, m.status, m.error_message, m.created_at, m.updated_at
+		FROM meetings m
+		JOIN meeting_summaries s ON s.meeting_id = m.id
+		WHERE m.user_id = $1 AND s.summary ILIKE '%' || $2 || '%' ESCAPE E'\\'
+		ORDER BY m.created_at DESC
 	`
 	updateMeetingStatus = `
 		UPDATE meetings
@@ -187,6 +197,40 @@ func (r *MeetingRepository) ListByUser(ctx context.Context, userID uint64) ([]mo
 		return nil, err
 	}
 	return meetings, nil
+}
+
+// SearchBySummary возвращает встречи пользователя, в саммари которых
+// встречается подстрока query (без учёта регистра). Wildcards ILIKE
+// экранируются, поэтому % и _ ищутся буквально.
+func (r *MeetingRepository) SearchBySummary(ctx context.Context, userID uint64, query string) ([]model.MeetingEntity, error) {
+	meetings := make([]model.MeetingEntity, 0)
+	rows, err := r.db.QueryContext(ctx, selectMeetingsBySummarySubstring, userID, escapeILike(query))
+	if err != nil {
+		logger.Log.Error("error query meetings by summary", slog.Uint64("userID", userID), logger.Err(err))
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var meeting model.MeetingEntity
+		if err = rows.Scan(&meeting.ID, &meeting.UserID, &meeting.Title, &meeting.Description, &meeting.AudioKey, &meeting.AudioSizeBytes, &meeting.AudioDurationS, &meeting.Status, &meeting.ErrorMessage, &meeting.CreatedAt, &meeting.UpdatedAt); err != nil {
+			logger.Log.Error("error scan meeting by summary", slog.Uint64("userID", userID), logger.Err(err))
+			return nil, err
+		}
+		meetings = append(meetings, meeting)
+	}
+
+	err = rows.Err()
+	if err != nil {
+		logger.Log.Error("error get meetings by summary", slog.Uint64("userID", userID), logger.Err(err))
+		return nil, err
+	}
+	return meetings, nil
+}
+
+func escapeILike(s string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return replacer.Replace(s)
 }
 
 func (r *MeetingRepository) Create(ctx context.Context, p model.CreateMeetingRequest) (uint64, error) {

@@ -174,6 +174,7 @@ func (a *App) initRouter(database *sql.DB, config config.Config, storage handler
 	logoutHandler := handler.NewLogoutHandler()
 
 	meetingListHandler := handler.NewListMeetingsHandler(mr)
+	meetingSearchHandler := handler.NewMeetingSearchHandler(mr)
 	meetingCreateHandler := handler.NewCreateMeetingHandler(mr, storage, proc, config.MaxUploadBytes)
 	meetingGetHandler := handler.NewMeetingGetHandler(mr)
 	meetingGetTranscriptHandler := handler.NewMeetingGetTranscriptHandler(mr)
@@ -187,6 +188,7 @@ func (a *App) initRouter(database *sql.DB, config config.Config, storage handler
 	r.Handle("POST /api/user/logout", authMiddleware(logoutHandler))
 
 	r.Handle("GET /api/meeting/list", authMiddleware(meetingListHandler))
+	r.Handle("GET /api/search", authMiddleware(meetingSearchHandler))
 	r.Handle("POST /api/meeting/create", authMiddleware(meetingCreateHandler))
 	r.Handle("GET /api/meeting/{id}", authMiddleware(meetingGetHandler))
 	r.Handle("GET /api/meeting/{id}/transcript", authMiddleware(meetingGetTranscriptHandler))
