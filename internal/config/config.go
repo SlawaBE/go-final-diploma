@@ -16,6 +16,7 @@ const (
 	deafultLocalStoragePath = "storage"
 	defaultWorkersCount     = 2
 	defaultQueueSize        = 16
+	defaultMaxUploadBytes   = 100 << 20
 )
 
 type Config struct {
@@ -26,6 +27,7 @@ type Config struct {
 	LocalStoragePath string `env:"LOCAL_STORAGE_PATH"`
 	WorkersCount     int    `env:"WORKERS_COUNT"`
 	QueueSize        int    `env:"WORKERS_QUEUE_SIZE"`
+	MaxUploadBytes   int64  `env:"MAX_UPLOAD_BYTES"`
 	WhisperURL       string `env:"WHISPER_URL"`
 	OllamaURL        string `env:"OLLAMA_URL"`
 	OllamaModel      string `env:"OLLAMA_MODEL"`
@@ -41,6 +43,7 @@ func ReadConfig() (Config, error) {
 	flag.StringVar(&config.LocalStoragePath, "s", deafultLocalStoragePath, "local storage path for audio")
 	flag.IntVar(&config.WorkersCount, "w", defaultWorkersCount, "workers count per processing pool")
 	flag.IntVar(&config.QueueSize, "q", defaultQueueSize, "processing queue size")
+	flag.Int64Var(&config.MaxUploadBytes, "m", defaultMaxUploadBytes, "max size of uploaded audio in bytes, 0 disables the limit")
 	flag.StringVar(&config.WhisperURL, "whisper-url", "", "whisper server url with scheme (http://host:port); stub transcriber is used when empty")
 	flag.StringVar(&config.OllamaURL, "ollama-url", "", "ollama server url with scheme (http://host:port); stub summarizer is used when empty")
 	flag.StringVar(&config.OllamaModel, "ollama-model", "", "ollama model name, required when ollama url is set")
@@ -73,6 +76,10 @@ func ReadConfig() (Config, error) {
 
 	if config.QueueSize <= 0 {
 		config.QueueSize = defaultQueueSize
+	}
+
+	if config.MaxUploadBytes < 0 {
+		config.MaxUploadBytes = defaultMaxUploadBytes
 	}
 
 	return config, nil

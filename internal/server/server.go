@@ -75,14 +75,20 @@ func (a *App) Run(config config.Config) error {
 		Handler: r,
 	}
 
+	var serverErr error
 	go func() {
 		logger.Log.Info("Server started")
 		if err := a.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Log.Error("Server error", "err", err)
+			serverErr = err
+			appCtxStop()
 		}
 	}()
 
 	<-appCtx.Done()
+	if serverErr != nil {
+		return fmt.Errorf("error http-server: %w", serverErr)
+	}
 	logger.Log.Info("Graceful shutdown")
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -155,9 +161,8 @@ func (a *App) initRouter(database *sql.DB, config config.Config, storage handler
 	r := http.NewServeMux()
 
 	if config.JWTSecret == "" {
-		config.JWTSecret = rand.Text()
 		logger.Log.Warn("JWT secret is not set. generate random")
-		logger.Log.Debug("JWT secret: " + config.JWTSecret)
+		config.JWTSecret = rand.Text()
 	}
 
 	ts := service.NewTokenService(config.JWTSecret, time.Minute*30)
@@ -169,7 +174,7 @@ func (a *App) initRouter(database *sql.DB, config config.Config, storage handler
 	logoutHandler := handler.NewLogoutHandler()
 
 	meetingListHandler := handler.NewListMeetingsHandler(mr)
-	meetingCreateHandler := handler.NewCreateMeetingHandler(mr, storage, proc)
+	meetingCreateHandler := handler.NewCreateMeetingHandler(mr, storage, proc, config.MaxUploadBytes)
 	meetingGetHandler := handler.NewMeetingGetHandler(mr)
 	meetingGetTranscriptHandler := handler.NewMeetingGetTranscriptHandler(mr)
 	meetingGetSummaryHandler := handler.NewMeetingGetSummaryHandler(mr)

@@ -65,7 +65,7 @@ func logClose(op string, err error) {
 
 // whisperInferenceResponse — ответ whisper.cpp server на response_format=json:
 type whisperInferenceResponse struct {
-	Text     string            `json:"text"`    
+	Text string `json:"text"`
 }
 
 func (t *WhisperTranscriber) Transcribe(ctx context.Context, meetingID uint64) (string, error) {

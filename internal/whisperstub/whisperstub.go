@@ -131,7 +131,7 @@ func writeJSON(w http.ResponseWriter, payload any) {
 // для перевода — плоское поле text.
 func whisperJSON(resp response) map[string]any {
 	result := map[string]any{
-		"text":     resp.Text,
+		"text": resp.Text,
 	}
 	return result
 }
@@ -148,10 +148,10 @@ func verboseJSON(resp response) map[string]any {
 
 func segment(text string, from, to float64) map[string]any {
 	return map[string]any{
-		"id": 0,
+		"id":    0,
 		"start": from,
 		"end":   to,
-		"text":       text,
+		"text":  text,
 	}
 }
 

@@ -72,6 +72,7 @@ task clean test build
 | `LOCAL_STORAGE_PATH` | `-s`                      | `storage`                                  | Каталог для сохранения аудио файлов          |
 | `WORKERS_COUNT`      | `-w`                      | `2`                                        | Количество воркеров в каждом пуле обработки  |
 | `WORKERS_QUEUE_SIZE` | `-q`                      | `16`                                       | Размер очереди обработки задач               |
+| `MAX_UPLOAD_BYTES`   | `-m`                      | `104857600` (100 МиБ)                      | Максимальный размер загружаемого аудио в байтах; `0` отключает ограничение |
 | `WHISPER_URL`        | `-whisper-url`            | ``                                         | URL сервера whisper.cpp; если не задан, используется stub-транскрибатор |
 | `OLLAMA_URL`         | `-ollama-url`             | ``                                         | URL сервера Ollama; если не задан, используется stub-суммаризатор |
 | `OLLAMA_MODEL`       | `-ollama-model`           | ``                                         | Имя модели Ollama; обязательно при заданном `OLLAMA_URL` |

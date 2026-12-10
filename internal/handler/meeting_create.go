@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -11,16 +12,18 @@ import (
 )
 
 type CreateMeetingHandler struct {
-	repository MeetingRepository
-	storage    StorageService
-	enqueuer   MeetingEnqueuer
+	repository     MeetingRepository
+	storage        StorageService
+	enqueuer       MeetingEnqueuer
+	maxUploadBytes int64
 }
 
-func NewCreateMeetingHandler(repository MeetingRepository, storage StorageService, enqueuer MeetingEnqueuer) *CreateMeetingHandler {
+func NewCreateMeetingHandler(repository MeetingRepository, storage StorageService, enqueuer MeetingEnqueuer, maxUploadBytes int64) *CreateMeetingHandler {
 	return &CreateMeetingHandler{
-		repository: repository,
-		storage:    storage,
-		enqueuer:   enqueuer,
+		repository:     repository,
+		storage:        storage,
+		enqueuer:       enqueuer,
+		maxUploadBytes: maxUploadBytes,
 	}
 }
 
@@ -36,7 +39,16 @@ func (h *CreateMeetingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if h.maxUploadBytes > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, h.maxUploadBytes)
+	}
+
 	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			http.Error(w, "upload exceeds size limit", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "failed to parse multipart form: "+err.Error(), http.StatusBadRequest)
 		return
 	}

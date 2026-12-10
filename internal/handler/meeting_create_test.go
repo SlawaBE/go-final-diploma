@@ -116,7 +116,7 @@ func TestCreateMeetingHandler_MethodNotAllowed(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
 	enqueuer := new(MockMeetingEnqueuer)
-	h := NewCreateMeetingHandler(repo, storage, enqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer, 0)
 
 	req := httptest.NewRequest(http.MethodGet, "/meetings", nil)
 	rec := httptest.NewRecorder()
@@ -135,7 +135,7 @@ func TestCreateMeetingHandler_Unauthorized(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
 	enqueuer := new(MockMeetingEnqueuer)
-	h := NewCreateMeetingHandler(repo, storage, enqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer, 0)
 
 	req := httptest.NewRequest(http.MethodPost, "/meetings", nil)
 	rec := httptest.NewRecorder()
@@ -151,7 +151,7 @@ func TestCreateMeetingHandler_ParseMultipartError(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
 	enqueuer := new(MockMeetingEnqueuer)
-	h := NewCreateMeetingHandler(repo, storage, enqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer, 0)
 
 	req := httptest.NewRequest(http.MethodPost, "/meetings", strings.NewReader("not multipart"))
 	req.Header.Set("Content-Type", "application/json")
@@ -169,7 +169,7 @@ func TestCreateMeetingHandler_NoFile(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
 	enqueuer := new(MockMeetingEnqueuer)
-	h := NewCreateMeetingHandler(repo, storage, enqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer, 0)
 
 	body, contentType := buildMultipartBody(t, map[string]string{
 		"title":       "Test",
@@ -188,6 +188,29 @@ func TestCreateMeetingHandler_NoFile(t *testing.T) {
 	storage.AssertNotCalled(t, "Save", mock.Anything)
 }
 
+func TestCreateMeetingHandler_TooLarge(t *testing.T) {
+	repo := new(MockMeetingRepository)
+	storage := new(MockStorageService)
+	enqueuer := new(MockMeetingEnqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer, 128)
+
+	body, contentType := buildMultipartBody(t, map[string]string{
+		"title": "Test",
+	}, "audio.mp3", bytes.Repeat([]byte("x"), 4096))
+
+	req := httptest.NewRequest(http.MethodPost, "/meetings", body)
+	req.Header.Set("Content-Type", contentType)
+	req = withUserID(req, 1)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	assert.Contains(t, rec.Body.String(), "upload exceeds size limit")
+	storage.AssertNotCalled(t, "Save", mock.Anything)
+	repo.AssertNotCalled(t, "Create", mock.Anything, mock.Anything)
+}
+
 func TestCreateMeetingHandler_StorageError(t *testing.T) {
 	repo := new(MockMeetingRepository)
 	storage := new(MockStorageService)
@@ -199,7 +222,7 @@ func TestCreateMeetingHandler_StorageError(t *testing.T) {
 		Return("", errors.New("disk full")).
 		Once()
 
-	h := NewCreateMeetingHandler(repo, storage, enqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer, 0)
 
 	body, contentType := buildMultipartBody(t, map[string]string{
 		"title": "Test",
@@ -235,7 +258,7 @@ func TestCreateMeetingHandler_RepositoryError(t *testing.T) {
 		Return(uint64(0), errors.New("db error")).
 		Once()
 
-	h := NewCreateMeetingHandler(repo, storage, enqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer, 0)
 
 	body, contentType := buildMultipartBody(t, map[string]string{
 		"title": "Test",
@@ -296,7 +319,7 @@ func TestCreateMeetingHandler_Success(t *testing.T) {
 		Return(nil).
 		Once()
 
-	h := NewCreateMeetingHandler(repo, storage, enqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer, 0)
 
 	body, contentType := buildMultipartBody(t, map[string]string{
 		"title":       title,
@@ -342,7 +365,7 @@ func TestCreateMeetingHandler_EnqueueErrorDoesNotFailResponse(t *testing.T) {
 		Return(errors.New("queue full")).
 		Once()
 
-	h := NewCreateMeetingHandler(repo, storage, enqueuer)
+	h := NewCreateMeetingHandler(repo, storage, enqueuer, 0)
 
 	body, contentType := buildMultipartBody(t, map[string]string{"title": "Test"}, "audio.mp3", []byte("audio data"))
 
@@ -427,7 +450,7 @@ func TestCreateMeetingHandler_ErrorStatuses(t *testing.T) {
 				tc.setupMocks(repo, storage)
 			}
 
-			h := NewCreateMeetingHandler(repo, storage, enqueuer)
+			h := NewCreateMeetingHandler(repo, storage, enqueuer, 0)
 
 			var req *http.Request
 			if tc.buildBody != nil {

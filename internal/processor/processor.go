@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -24,8 +25,15 @@ type Processor struct {
 	summarizePool  int
 	// inFlight — встречи, находящиеся сейчас в конвейере. Защита от двойной
 	// постановки при гонке Enqueue (из handler) и Recover (при старте)
-	inFlight        sync.Map
-	stopOnce        sync.Once
+	inFlight sync.Map
+	// startOnce одноразово запускает пулы воркеров,
+	// stopOnce одноразово закрывает done.
+	startOnce sync.Once
+	stopOnce  sync.Once
+	// done закрывается при остановке обработки: новые задачи не принимаются,
+	// воркеры завершают текущую задачу и выходят. Очереди при этом не
+	// закрываются — отправитель выходит по done, паники send-on-closed нет.
+	done            chan struct{}
 	workersWaitDone sync.WaitGroup
 }
 
@@ -51,6 +59,34 @@ func NewProcessor(
 		finalizeCh:     make(chan uint64, queueSize),
 		transcribePool: workersCount,
 		summarizePool:  workersCount,
+		done:           make(chan struct{}),
+	}
+}
+
+var ErrStopped = errors.New("processing stopped")
+
+func (p *Processor) stopped() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// sendTo ставит встречу в очередь указанной стадии. Если задача не попала
+// в очередь (обработка остановлена или ctx завершён), встреча снимается
+// с учёта в конвейере.
+func (p *Processor) sendTo(ctx context.Context, meetingID uint64, queue chan uint64) error {
+	select {
+	case queue <- meetingID:
+		return nil
+	case <-p.done:
+		p.inFlight.Delete(meetingID)
+		return ErrStopped
+	case <-ctx.Done():
+		p.inFlight.Delete(meetingID)
+		return ctx.Err()
 	}
 }
 
@@ -58,22 +94,20 @@ func NewProcessor(
 // транскрибация -> суммаризация -> финализация.
 // Блокируется до появления места в очереди либо до завершения ctx.
 // Повторная постановка уже обрабатываемой встречи пропускается.
+// Если обработка остановлена, возвращает ErrStopped.
 func (p *Processor) Enqueue(ctx context.Context, meetingID uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if p.stopped() {
+		return ErrStopped
 	}
 
 	if _, loaded := p.inFlight.LoadOrStore(meetingID, struct{}{}); loaded {
 		return nil
 	}
 
-	select {
-	case p.transcribeCh <- meetingID:
-		return nil
-	case <-ctx.Done():
-		p.inFlight.Delete(meetingID)
-		return ctx.Err()
-	}
+	return p.sendTo(ctx, meetingID, p.transcribeCh)
 }
 
 // Recover выгружает незавершённые встречи из БД и раскладывает их
@@ -90,11 +124,12 @@ func (p *Processor) Recover(ctx context.Context) error {
 			continue
 		}
 
-		select {
-		case p.recoverQueue(meeting) <- meeting.ID:
-		case <-ctx.Done():
-			p.inFlight.Delete(meeting.ID)
-			return ctx.Err()
+		err := p.sendTo(ctx, meeting.ID, p.recoverQueue(meeting))
+		if err != nil {
+			if errors.Is(err, ErrStopped) {
+				return err
+			}
+			continue
 		}
 
 		logger.Log.Info("meeting restored for processing",
@@ -120,30 +155,33 @@ func (p *Processor) recoverQueue(meeting model.ActiveMeeting) chan uint64 {
 	}
 }
 
-// Start запускает пулы воркеров. При отмене ctx новые задачи не принимаются,
-// воркеры дообрабатывают очередь и завершаются. Повторный вызов игнорируется.
+// Start запускает пулы воркеров. При отмене ctx обработка останавливается:
+// Enqueue/Recover перестают принимать задачи, воркеры завершают текущую
+// задачу и выходят. Очереди при этом не закрываются: блокировка на них
+// снята сигналом done, поэтому send-on-closed невозможен.
+// Повторный вызов игнорируется.
 func (p *Processor) Start(ctx context.Context) {
-	p.stopOnce.Do(func() {
+	p.startOnce.Do(func() {
 		p.spawn(ctx, p.transcribeCh, p.transcribePool, p.transcribeWorker)
 		p.spawn(ctx, p.summarizeCh, p.summarizePool, p.summarizeWorker)
 		p.spawn(ctx, p.finalizeCh, 1, p.finalizeWorker)
 
 		go func() {
 			<-ctx.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					logger.Log.Warn("processing channels closed with pending send", "panic", r)
-				}
-			}()
-
-			close(p.transcribeCh)
-			close(p.summarizeCh)
-			close(p.finalizeCh)
+			p.Stop()
 		}()
 	})
 }
 
-// Wait ждёт завершения всех воркеров (после закрытия каналов).
+// Stop останавливает обработку: новые задачи не принимаются, воркеры
+// завершают текущую задачу и выходят. Повторный вызов игнорируется.
+func (p *Processor) Stop() {
+	p.stopOnce.Do(func() {
+		close(p.done)
+	})
+}
+
+// Wait ждёт завершения всех воркеров (после остановки обработки).
 func (p *Processor) Wait() {
 	p.workersWaitDone.Wait()
 }
@@ -154,21 +192,84 @@ func (p *Processor) spawn(ctx context.Context, jobs <-chan uint64, pool int, han
 		go func() {
 			defer p.workersWaitDone.Done()
 
-			for id := range jobs {
-				p.process(ctx, id, handle)
+			for {
+				select {
+				case id := <-jobs:
+					p.process(ctx, id, handle)
+					if p.stopped() {
+						return
+					}
+				case <-p.done:
+					return
+				}
 			}
 		}()
 	}
 }
 
+// process выполняет задачу Meeting-обработчика. Паника — сбой сервиса,
+// а не ошибка данных встречи: статус не меняется, встреча остаётся
+// доступной для Recover при следующем старте.
 func (p *Processor) process(ctx context.Context, meetingID uint64, handle func(context.Context, uint64)) {
 	defer func() {
 		if r := recover(); r != nil {
-			p.fail(ctx, meetingID, fmt.Errorf("panic: %v", r))
+			logger.Log.Error("panic in processing worker",
+				"meetingID", meetingID,
+				"panic", r,
+			)
+			p.discard(ctx, meetingID, fmt.Errorf("panic: %v", r))
 		}
 	}()
 
 	handle(ctx, meetingID)
+}
+
+// handleError решает судьбу задачи по характеру ошибки:
+//   - таймаут, сетевая ошибка или отмена контекста (в т.ч. остановка
+//     сервиса) — статус не трогаем, встречу подберёт Recover;
+//   - всё остальное — реальная ошибка обработки, встреча переводится в failed.
+func (p *Processor) handleError(ctx context.Context, meetingID uint64, cause error) {
+	if isTransient(cause) || ctx.Err() != nil {
+		p.discard(ctx, meetingID, cause)
+		return
+	}
+
+	p.fail(ctx, meetingID, cause)
+}
+
+// discard освобождает встречу в конвейере, не меняя её статус:
+// ошибка временная либо обработка прервана остановкой сервиса.
+func (p *Processor) discard(ctx context.Context, meetingID uint64, cause error) {
+	p.inFlight.Delete(meetingID)
+
+	if ctx.Err() != nil {
+		logger.Log.Info("meeting left for recover: processing stopped",
+			"meetingID", meetingID,
+			logger.Err(cause),
+		)
+		return
+	}
+
+	logger.Log.Warn("meeting processing interrupted, left for recover",
+		"meetingID", meetingID,
+		logger.Err(cause),
+	)
+}
+
+// isTransient сообщает, является ли ошибка временной: таймаут запроса,
+// сетевой сбой или отмена контекста. Такие ошибки не означают, что
+// встреча не может быть обработана.
+func isTransient(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+
+	return false
 }
 
 func (p *Processor) transcribeWorker(ctx context.Context, meetingID uint64) {
@@ -176,23 +277,23 @@ func (p *Processor) transcribeWorker(ctx context.Context, meetingID uint64) {
 	logger.Log.Info("worker started processing meeting", "stage", "transcribe", "meetingID", meetingID)
 
 	if err := p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusProcessing, nil); err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("update status to processing: %w", err))
+		p.discard(ctx, meetingID, fmt.Errorf("update status to processing: %w", err))
 		return
 	}
 
 	text, err := p.transcriber.Transcribe(ctx, meetingID)
 	if err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("transcribe meeting: %w", err))
+		p.handleError(ctx, meetingID, fmt.Errorf("transcribe meeting: %w", err))
 		return
 	}
 
 	if err = p.repo.SaveTranscript(ctx, meetingID, text); err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("save transcript: %w", err))
+		p.discard(ctx, meetingID, fmt.Errorf("save transcript: %w", err))
 		return
 	}
 
 	if err = p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusTranscribed, nil); err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("update status to transcribed: %w", err))
+		p.discard(ctx, meetingID, fmt.Errorf("update status to transcribed: %w", err))
 		return
 	}
 
@@ -204,6 +305,8 @@ func (p *Processor) transcribeWorker(ctx context.Context, meetingID uint64) {
 
 	select {
 	case p.summarizeCh <- meetingID:
+	case <-p.done:
+		logger.Log.Debug("meeting left for recover: processing stopped", "meetingID", meetingID)
 	case <-ctx.Done():
 	}
 }
@@ -213,23 +316,23 @@ func (p *Processor) summarizeWorker(ctx context.Context, meetingID uint64) {
 	logger.Log.Info("worker started processing meeting", "stage", "summarize", "meetingID", meetingID)
 
 	if err := p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusProcessing, nil); err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("update status to processing: %w", err))
+		p.discard(ctx, meetingID, fmt.Errorf("update status to processing: %w", err))
 		return
 	}
 
 	text, err := p.summarizer.Summarize(ctx, meetingID)
 	if err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("summarize meeting: %w", err))
+		p.handleError(ctx, meetingID, fmt.Errorf("summarize meeting: %w", err))
 		return
 	}
 
 	if err = p.repo.SaveSummary(ctx, meetingID, text); err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("save summary: %w", err))
+		p.discard(ctx, meetingID, fmt.Errorf("save summary: %w", err))
 		return
 	}
 
 	if err = p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusSummarized, nil); err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("update status to summarized: %w", err))
+		p.discard(ctx, meetingID, fmt.Errorf("update status to summarized: %w", err))
 		return
 	}
 
@@ -241,6 +344,8 @@ func (p *Processor) summarizeWorker(ctx context.Context, meetingID uint64) {
 
 	select {
 	case p.finalizeCh <- meetingID:
+	case <-p.done:
+		logger.Log.Debug("meeting left for recover: processing stopped", "meetingID", meetingID)
 	case <-ctx.Done():
 	}
 }
@@ -251,21 +356,21 @@ func (p *Processor) finalizeWorker(ctx context.Context, meetingID uint64) {
 
 	transcript, err := p.repo.GetTranscriptByMeeting(ctx, meetingID)
 	if err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("get transcript for finalize: %w", err))
+		p.discard(ctx, meetingID, fmt.Errorf("get transcript for finalize: %w", err))
 		return
 	}
 	if transcript == nil || transcript.FullText == "" {
-		p.fail(ctx, meetingID, errors.New("transcript is missing for finalize"))
+		p.discard(ctx, meetingID, errors.New("transcript is missing for finalize"))
 		return
 	}
 
 	summary, err := p.repo.GetSummaryByMeeting(ctx, meetingID)
 	if err != nil {
-		p.fail(ctx, meetingID, fmt.Errorf("get summary for finalize: %w", err))
+		p.discard(ctx, meetingID, fmt.Errorf("get summary for finalize: %w", err))
 		return
 	}
 	if summary == nil || summary.Summary == "" {
-		p.fail(ctx, meetingID, errors.New("summary is missing for finalize"))
+		p.discard(ctx, meetingID, errors.New("summary is missing for finalize"))
 		return
 	}
 
