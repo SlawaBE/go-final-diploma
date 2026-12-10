@@ -801,3 +801,101 @@ func TestProcessorEnqueueDuringShutdownDoesNotPanic(t *testing.T) {
 	wg.Wait()
 	p.Wait()
 }
+
+// TestProcessorEnqueueFromSummarizeStage постановка со стадии summarize
+// пропускает транскрибацию: статус processing ставит summarize-воркер.
+// Транскрипта в репозитории нет — finalize не может завершить встречу
+// и оставляет её для Recover, это штатное поведение.
+func TestProcessorEnqueueFromSummarizeStage(t *testing.T) {
+	const meetingID = uint64(90)
+
+	repo := NewMockMeetingRepository()
+
+	transcribeStarted := make(chan uint64, 1)
+	summarizeStarted := make(chan uint64, 1)
+	p := newTestProcessor(t, repo, &stubTranscriber{callsCh: transcribeStarted}, &stubSummarizer{callsCh: summarizeStarted})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p.Start(ctx)
+
+	require.NoError(t, p.ProcessFrom(ctx, meetingID, StageSummarize))
+	require.Equal(t, meetingID, <-summarizeStarted)
+
+	// Ждём, пока стадия дойдёт до summarized: терминального статуса нет,
+	// встречу бросит finalize из-за отсутствующего транскрипта.
+	assert.Eventually(t, func() bool {
+		for _, s := range repo.statusCalls(meetingID) {
+			if s == model.MeetingStatusSummarized {
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second, 10*time.Millisecond)
+
+	cancel()
+	p.Wait()
+
+	select {
+	case <-transcribeStarted:
+		t.Fatal("transcribe worker should not be called")
+	default:
+	}
+
+	assert.Equal(t, []model.MeetingStatus{
+		model.MeetingStatusProcessing,
+		model.MeetingStatusSummarized,
+	}, repo.statusCalls(meetingID))
+}
+
+// TestProcessorProcessFromFinalizeStage постановка со стадии finalize
+// не вызывает transcriber и summarizer, только завершает встречу.
+func TestProcessorProcessFromFinalizeStage(t *testing.T) {
+	const meetingID = uint64(91)
+
+	repo := NewMockMeetingRepository()
+	repo.transcript = &model.MeetingTranscriptEntity{MeetingID: meetingID, FullText: "text"}
+	repo.summary = &model.MeetingSummaryEntity{MeetingID: meetingID, Summary: "summary"}
+
+	transcribeStarted := make(chan uint64, 1)
+	summarizeStarted := make(chan uint64, 1)
+	p := newTestProcessor(t, repo, &stubTranscriber{callsCh: transcribeStarted}, &stubSummarizer{callsCh: summarizeStarted})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p.Start(ctx)
+
+	require.NoError(t, p.ProcessFrom(ctx, meetingID, StageFinalize))
+
+	repo.waitTerminal(t)
+	cancel()
+	p.Wait()
+
+	select {
+	case <-transcribeStarted:
+		t.Fatal("transcribe worker should not be called")
+	default:
+	}
+	select {
+	case <-summarizeStarted:
+		t.Fatal("summarize worker should not be called")
+	default:
+	}
+
+	assert.Equal(t, []model.MeetingStatus{
+		model.MeetingStatusCompleted,
+	}, repo.statusCalls(meetingID))
+}
+
+// TestProcessorProcessFromUnknownStage неизвестная стадия — ошибка вызывающего,
+// встреча не ставится в конвейер.
+func TestProcessorProcessFromUnknownStage(t *testing.T) {
+	p := newTestProcessor(t, NewMockMeetingRepository(), &stubTranscriber{}, &stubSummarizer{})
+
+	err := p.ProcessFrom(context.Background(), 1, Stage("translate"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown stage")
+
+	_, loaded := p.inFlight.LoadOrStore(uint64(1), struct{}{})
+	assert.False(t, loaded, "встреча не должна попадать в inFlight")
+}

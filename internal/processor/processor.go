@@ -14,6 +14,15 @@ import (
 
 const defaultQueueSize = 16
 
+// Stage — стадия обработки встречи, точка входа в конвейер.
+type Stage string
+
+const (
+	StageTranscribe Stage = "transcribe"
+	StageSummarize  Stage = "summarize"
+	StageFinalize   Stage = "finalize"
+)
+
 type Processor struct {
 	repo           MeetingRepository
 	transcriber    Transcriber
@@ -96,6 +105,35 @@ func (p *Processor) sendTo(ctx context.Context, meetingID uint64, queue chan uin
 // Повторная постановка уже обрабатываемой встречи пропускается.
 // Если обработка остановлена, возвращает ErrStopped.
 func (p *Processor) Enqueue(ctx context.Context, meetingID uint64) error {
+	return p.enqueueFrom(ctx, meetingID, p.transcribeCh)
+}
+
+// ProcessFrom ставит встречу в очередь указанной стадии конвейера
+// (StageTranscribe, StageSummarize или StageFinalize).
+// Неизвестная стадия — ошибка вызывающего, встреча в конвейер не попадает.
+func (p *Processor) ProcessFrom(ctx context.Context, meetingID uint64, stage Stage) error {
+	queue, err := p.queueOf(stage)
+	if err != nil {
+		return err
+	}
+
+	return p.enqueueFrom(ctx, meetingID, queue)
+}
+
+func (p *Processor) queueOf(stage Stage) (chan uint64, error) {
+	switch stage {
+	case StageTranscribe:
+		return p.transcribeCh, nil
+	case StageSummarize:
+		return p.summarizeCh, nil
+	case StageFinalize:
+		return p.finalizeCh, nil
+	default:
+		return nil, fmt.Errorf("unknown stage: %q", stage)
+	}
+}
+
+func (p *Processor) enqueueFrom(ctx context.Context, meetingID uint64, queue chan uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -107,7 +145,7 @@ func (p *Processor) Enqueue(ctx context.Context, meetingID uint64) error {
 		return nil
 	}
 
-	return p.sendTo(ctx, meetingID, p.transcribeCh)
+	return p.sendTo(ctx, meetingID, queue)
 }
 
 // Recover выгружает незавершённые встречи из БД и раскладывает их
@@ -274,7 +312,7 @@ func isTransient(err error) bool {
 
 func (p *Processor) transcribeWorker(ctx context.Context, meetingID uint64) {
 	started := time.Now()
-	logger.Log.Info("worker started processing meeting", "stage", "transcribe", "meetingID", meetingID)
+	logger.Log.Info("worker started processing meeting", "stage", StageTranscribe, "meetingID", meetingID)
 
 	if err := p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusProcessing, nil); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("update status to processing: %w", err))
@@ -298,7 +336,7 @@ func (p *Processor) transcribeWorker(ctx context.Context, meetingID uint64) {
 	}
 
 	logger.Log.Info("worker finished processing meeting",
-		"stage", "transcribe",
+		"stage", StageTranscribe,
 		"meetingID", meetingID,
 		"duration", time.Since(started),
 	)
@@ -313,7 +351,7 @@ func (p *Processor) transcribeWorker(ctx context.Context, meetingID uint64) {
 
 func (p *Processor) summarizeWorker(ctx context.Context, meetingID uint64) {
 	started := time.Now()
-	logger.Log.Info("worker started processing meeting", "stage", "summarize", "meetingID", meetingID)
+	logger.Log.Info("worker started processing meeting", "stage", StageSummarize, "meetingID", meetingID)
 
 	if err := p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusProcessing, nil); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("update status to processing: %w", err))
@@ -337,7 +375,7 @@ func (p *Processor) summarizeWorker(ctx context.Context, meetingID uint64) {
 	}
 
 	logger.Log.Info("worker finished processing meeting",
-		"stage", "summarize",
+		"stage", StageSummarize,
 		"meetingID", meetingID,
 		"duration", time.Since(started),
 	)
@@ -352,7 +390,7 @@ func (p *Processor) summarizeWorker(ctx context.Context, meetingID uint64) {
 
 func (p *Processor) finalizeWorker(ctx context.Context, meetingID uint64) {
 	started := time.Now()
-	logger.Log.Info("worker started processing meeting", "stage", "finalize", "meetingID", meetingID)
+	logger.Log.Info("worker started processing meeting", "stage", StageFinalize, "meetingID", meetingID)
 
 	transcript, err := p.repo.GetTranscriptByMeeting(ctx, meetingID)
 	if err != nil {
@@ -386,7 +424,7 @@ func (p *Processor) finalizeWorker(ctx context.Context, meetingID uint64) {
 	p.inFlight.Delete(meetingID)
 
 	logger.Log.Info("worker finished processing meeting",
-		"stage", "finalize",
+		"stage", StageFinalize,
 		"meetingID", meetingID,
 		"duration", time.Since(started),
 	)

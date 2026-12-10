@@ -178,6 +178,7 @@ func (a *App) initRouter(database *sql.DB, config config.Config, storage handler
 	meetingGetHandler := handler.NewMeetingGetHandler(mr)
 	meetingGetTranscriptHandler := handler.NewMeetingGetTranscriptHandler(mr)
 	meetingGetSummaryHandler := handler.NewMeetingGetSummaryHandler(mr)
+	meetingRetryHandler := handler.NewMeetingRetryHandler(mr, proc)
 
 	authMiddleware := ts.CreateAuthMiddleware()
 
@@ -190,6 +191,7 @@ func (a *App) initRouter(database *sql.DB, config config.Config, storage handler
 	r.Handle("GET /api/meeting/{id}", authMiddleware(meetingGetHandler))
 	r.Handle("GET /api/meeting/{id}/transcript", authMiddleware(meetingGetTranscriptHandler))
 	r.Handle("GET /api/meeting/{id}/summary", authMiddleware(meetingGetSummaryHandler))
+	r.Handle("POST /api/meeting/{id}/retry", authMiddleware(meetingRetryHandler))
 
 	return r
 }
