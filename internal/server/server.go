@@ -195,5 +195,10 @@ func (a *App) initRouter(database *sql.DB, config config.Config, storage handler
 	r.Handle("GET /api/meeting/{id}/summary", authMiddleware(meetingGetSummaryHandler))
 	r.Handle("POST /api/meeting/{id}/retry", authMiddleware(meetingRetryHandler))
 
+	staticPageHandler := handler.NewStaticPageHandler()
+	r.Handle("GET /{$}", staticPageHandler)
+	r.Handle("GET /style.css", staticPageHandler)
+	r.Handle("GET /app.js", staticPageHandler)
+
 	return r
 }

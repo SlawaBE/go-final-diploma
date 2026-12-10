@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Конспектирование встреч</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+  <!-- Auth view -->
+  <div id="auth-view" class="hidden">
+    <div class="auth-card">
+      <h1>Конспектирование встреч</h1>
+      <div class="tabs">
+        <button id="tab-login" class="tab active" type="button">Вход</button>
+        <button id="tab-register" class="tab" type="button">Регистрация</button>
+      </div>
+      <form id="login-form">
+        <label>Логин
+          <input type="text" name="login" required autocomplete="username">
+        </label>
+        <label>Пароль
+          <input type="password" name="password" required autocomplete="current-password">
+        </label>
+        <button type="submit" class="btn primary">Войти</button>
+      </form>
+      <form id="register-form" class="hidden">
+        <label>Логин
+          <input type="text" name="login" required autocomplete="username">
+        </label>
+        <label>Пароль
+          <input type="password" name="password" required autocomplete="new-password">
+        </label>
+        <button type="submit" class="btn primary">Зарегистрироваться</button>
+      </form>
+      <p id="auth-error" class="error hidden"></p>
+    </div>
+  </div>
+
+  <!-- Main view -->
+  <div id="main-view" class="hidden">
+    <header>
+      <h1>Конспектирование встреч</h1>
+      <button id="logout-btn" class="btn" type="button">Выйти</button>
+    </header>
+
+    <nav class="nav">
+      <button id="nav-meetings" class="tab active" type="button">Встречи</button>
+      <button id="nav-search" class="tab" type="button">Поиск</button>
+    </nav>
+
+    <div id="page-meetings">
+    <section class="card">
+      <h2>Новая встреча</h2>
+      <form id="create-form">
+        <label>Название
+          <input type="text" name="title" required>
+        </label>
+        <label>Описание
+          <textarea name="description" rows="2"></textarea>
+        </label>
+        <label>Аудиофайл
+          <input type="file" name="file" required>
+        </label>
+        <button type="submit" class="btn primary">Создать встречу</button>
+      </form>
+      <p id="create-message" class="message hidden"></p>
+    </section>
+
+    <section class="card">
+      <div class="list-header">
+        <h2>Список встреч</h2>
+        <button id="refresh-btn" class="btn" type="button">Обновить</button>
+      </div>
+      <p id="list-message" class="message hidden"></p>
+      <table id="meetings-table" class="hidden">
+        <thead>
+          <tr>
+            <th>Название</th>
+            <th>Создана</th>
+            <th>Обновлена</th>
+            <th>Статус</th>
+          </tr>
+        </thead>
+        <tbody id="meetings-tbody"></tbody>
+      </table>
+    </section>
+    </div>
+
+    <div id="page-search" class="hidden">
+      <section class="card">
+        <h2>Поиск по краткому содержанию</h2>
+        <form id="search-form">
+          <div class="search-row">
+            <input type="text" name="query" required placeholder="Фрагмент для поиска">
+            <button type="submit" class="btn primary">Найти</button>
+          </div>
+        </form>
+        <p id="search-message" class="message hidden"></p>
+        <table id="search-table" class="hidden">
+          <thead>
+            <tr>
+              <th>Название</th>
+              <th>Создана</th>
+              <th>Обновлена</th>
+              <th>Статус</th>
+            </tr>
+          </thead>
+          <tbody id="search-tbody"></tbody>
+        </table>
+      </section>
+    </div>
+  </div>
+
+  <!-- Meeting modal -->
+  <div id="modal" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="modal-title"></h2>
+        <button id="modal-close" class="btn" type="button">&times;</button>
+      </div>
+      <dl class="modal-meta">
+        <dt>Статус</dt><dd id="modal-status"></dd>
+        <dt>Создана</dt><dd id="modal-created"></dd>
+        <dt>Обновлена</dt><dd id="modal-updated"></dd>
+        <dt>Длительность аудио</dt><dd id="modal-duration"></dd>
+        <dt>Размер аудио</dt><dd id="modal-size"></dd>
+      </dl>
+      <p id="modal-description" class="modal-description hidden"></p>
+      <p id="modal-error" class="error hidden"></p>
+
+      <details id="transcript-details" class="lazy-section">
+        <summary>Транскрипт</summary>
+        <div class="lazy-body" data-endpoint="transcript"></div>
+      </details>
+
+      <details id="summary-details" class="lazy-section">
+        <summary>Краткое содержание</summary>
+        <div class="lazy-body" data-endpoint="summary"></div>
+      </details>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
