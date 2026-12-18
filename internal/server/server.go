@@ -60,9 +60,25 @@ func (a *App) Run(config config.Config) error {
 			logger.Log.Error("Error recovering unfinished meetings", logger.Err(err))
 		}
 	}()
+
+	const workerWaitTimeout = 15 * time.Second
 	defer func() {
 		logger.Log.Info("Waiting for processing workers to finish")
-		processor.Wait()
+		waitDone := make(chan struct{})
+		go func() {
+			defer close(waitDone)
+			processor.Wait()
+		}()
+
+		timer := time.NewTimer(workerWaitTimeout)
+		defer timer.Stop()
+		select {
+		case <-waitDone:
+		case <-timer.C:
+			logger.Log.Warn("Processing workers did not finish in time",
+				"suggest", "unfinished meetings will be picked up by Recover at next start",
+			)
+		}
 	}()
 
 	var r http.Handler = a.initRouter(database, config, fileStorage, processor)
@@ -71,23 +87,27 @@ func (a *App) Run(config config.Config) error {
 	logger.Log.Info("Router has been initialized")
 
 	a.httpServer = &http.Server{
-		Addr:    config.ServerAddress,
-		Handler: r,
+		Addr:              config.ServerAddress,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
 	}
 
-	var serverErr error
+	serverErr := make(chan error, 1)
 	go func() {
 		logger.Log.Info("Server started")
 		if err := a.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Log.Error("Server error", "err", err)
-			serverErr = err
+			serverErr <- err
 			appCtxStop()
 		}
 	}()
 
 	<-appCtx.Done()
-	if serverErr != nil {
-		return fmt.Errorf("error http-server: %w", serverErr)
+	select {
+	case err := <-serverErr:
+		return fmt.Errorf("error http-server: %w", err)
+	default:
 	}
 	logger.Log.Info("Graceful shutdown")
 
@@ -96,6 +116,9 @@ func (a *App) Run(config config.Config) error {
 
 	if err := a.httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Log.Error("Server shutdown error", logger.Err(err))
+		if closeErr := a.httpServer.Close(); closeErr != nil && !errors.Is(closeErr, http.ErrServerClosed) {
+			logger.Log.Error("Server force close error", logger.Err(closeErr))
+		}
 	}
 
 	logger.Log.Info("Server has been stopped")

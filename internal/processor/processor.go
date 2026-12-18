@@ -12,7 +12,28 @@ import (
 	"github.com/SlawaBE/go-final-diploma/internal/model"
 )
 
-const defaultQueueSize = 16
+const (
+	defaultQueueSize = 16
+	finalizeTimeout  = 15 * time.Second
+)
+
+// repoCall выполняет запись в репозиторий с собственным дедлайном,
+// не связанным с отменой контекста обработки. Встреча с незаписанным
+// результатом остаётся активной в БД и подберётся Recover или при ручном retry.
+func (p *Processor) repoCall(ctx context.Context, op func(context.Context) error, meetingID uint64, description string) error {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+	defer cancel()
+
+	if err := op(writeCtx); err != nil {
+		logger.Log.Error(
+			"error "+description,
+			"meetingID", meetingID,
+			logger.Err(err),
+		)
+		return err
+	}
+	return nil
+}
 
 // Stage — стадия обработки встречи, точка входа в конвейер.
 type Stage string
@@ -314,7 +335,9 @@ func (p *Processor) transcribeWorker(ctx context.Context, meetingID uint64) {
 	started := time.Now()
 	logger.Log.Info("worker started processing meeting", "stage", StageTranscribe, "meetingID", meetingID)
 
-	if err := p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusProcessing, nil); err != nil {
+	if err := p.repoCall(ctx, func(c context.Context) error {
+		return p.repo.UpdateStatus(c, meetingID, model.MeetingStatusProcessing, nil)
+	}, meetingID, "update status to processing"); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("update status to processing: %w", err))
 		return
 	}
@@ -325,12 +348,16 @@ func (p *Processor) transcribeWorker(ctx context.Context, meetingID uint64) {
 		return
 	}
 
-	if err = p.repo.SaveTranscript(ctx, meetingID, text); err != nil {
+	if err = p.repoCall(ctx, func(c context.Context) error {
+		return p.repo.SaveTranscript(c, meetingID, text)
+	}, meetingID, "save transcript"); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("save transcript: %w", err))
 		return
 	}
 
-	if err = p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusTranscribed, nil); err != nil {
+	if err = p.repoCall(ctx, func(c context.Context) error {
+		return p.repo.UpdateStatus(c, meetingID, model.MeetingStatusTranscribed, nil)
+	}, meetingID, "update status to transcribed"); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("update status to transcribed: %w", err))
 		return
 	}
@@ -353,7 +380,9 @@ func (p *Processor) summarizeWorker(ctx context.Context, meetingID uint64) {
 	started := time.Now()
 	logger.Log.Info("worker started processing meeting", "stage", StageSummarize, "meetingID", meetingID)
 
-	if err := p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusProcessing, nil); err != nil {
+	if err := p.repoCall(ctx, func(c context.Context) error {
+		return p.repo.UpdateStatus(c, meetingID, model.MeetingStatusProcessing, nil)
+	}, meetingID, "update status to processing"); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("update status to processing: %w", err))
 		return
 	}
@@ -364,12 +393,16 @@ func (p *Processor) summarizeWorker(ctx context.Context, meetingID uint64) {
 		return
 	}
 
-	if err = p.repo.SaveSummary(ctx, meetingID, text); err != nil {
+	if err = p.repoCall(ctx, func(c context.Context) error {
+		return p.repo.SaveSummary(c, meetingID, text)
+	}, meetingID, "save summary"); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("save summary: %w", err))
 		return
 	}
 
-	if err = p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusSummarized, nil); err != nil {
+	if err = p.repoCall(ctx, func(c context.Context) error {
+		return p.repo.UpdateStatus(c, meetingID, model.MeetingStatusSummarized, nil)
+	}, meetingID, "update status to summarized"); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("update status to summarized: %w", err))
 		return
 	}
@@ -392,8 +425,12 @@ func (p *Processor) finalizeWorker(ctx context.Context, meetingID uint64) {
 	started := time.Now()
 	logger.Log.Info("worker started processing meeting", "stage", StageFinalize, "meetingID", meetingID)
 
-	transcript, err := p.repo.GetTranscriptByMeeting(ctx, meetingID)
-	if err != nil {
+	var transcript *model.MeetingTranscriptEntity
+	if err := p.repoCall(ctx, func(c context.Context) error {
+		var err error
+		transcript, err = p.repo.GetTranscriptByMeeting(c, meetingID)
+		return err
+	}, meetingID, "get transcript for finalize"); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("get transcript for finalize: %w", err))
 		return
 	}
@@ -402,8 +439,12 @@ func (p *Processor) finalizeWorker(ctx context.Context, meetingID uint64) {
 		return
 	}
 
-	summary, err := p.repo.GetSummaryByMeeting(ctx, meetingID)
-	if err != nil {
+	var summary *model.MeetingSummaryEntity
+	if err := p.repoCall(ctx, func(c context.Context) error {
+		var err error
+		summary, err = p.repo.GetSummaryByMeeting(c, meetingID)
+		return err
+	}, meetingID, "get summary for finalize"); err != nil {
 		p.discard(ctx, meetingID, fmt.Errorf("get summary for finalize: %w", err))
 		return
 	}
@@ -412,12 +453,9 @@ func (p *Processor) finalizeWorker(ctx context.Context, meetingID uint64) {
 		return
 	}
 
-	if err = p.repo.UpdateStatus(ctx, meetingID, model.MeetingStatusCompleted, nil); err != nil {
-		logger.Log.Error(
-			"error update status to completed",
-			"meetingID", meetingID,
-			logger.Err(err),
-		)
+	if err := p.repoCall(ctx, func(c context.Context) error {
+		return p.repo.UpdateStatus(c, meetingID, model.MeetingStatusCompleted, nil)
+	}, meetingID, "update status to completed"); err != nil {
 		return
 	}
 
@@ -436,9 +474,10 @@ func (p *Processor) fail(ctx context.Context, meetingID uint64, cause error) {
 	message := cause.Error()
 	logger.Log.Error("meeting processing failed", "meetingID", meetingID, logger.Err(cause))
 
-	if err := p.repo.UpdateStatus(context.WithoutCancel(ctx), meetingID, model.MeetingStatusFailed, &message); err != nil {
-		logger.Log.Error(
-			"error update status to failed",
+	if err := p.repoCall(ctx, func(c context.Context) error {
+		return p.repo.UpdateStatus(c, meetingID, model.MeetingStatusFailed, &message)
+	}, meetingID, "update status to failed"); err != nil {
+		logger.Log.Error("failed to persist failed status; meeting left for recover",
 			"meetingID", meetingID,
 			logger.Err(err),
 		)

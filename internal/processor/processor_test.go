@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/SlawaBE/go-final-diploma/internal/model"
@@ -898,4 +899,178 @@ func TestProcessorProcessFromUnknownStage(t *testing.T) {
 
 	_, loaded := p.inFlight.LoadOrStore(uint64(1), struct{}{})
 	assert.False(t, loaded, "встреча не должна попадать в inFlight")
+}
+
+// ---------- Остановка и отмена (testing/synctest) ----------
+
+// blockingRepoRepository заглушка MeetingRepository, которая блокируется
+// до открытия gate внутри первой записи.
+type blockingRepoRepository struct {
+	*MockMeetingRepository
+	gate    chan struct{}
+	started chan struct{}
+}
+
+func (b *blockingRepoRepository) block() error {
+	if b.started != nil {
+		close(b.started)
+	}
+	<-b.gate
+	return nil
+}
+
+func (b *blockingRepoRepository) UpdateStatus(ctx context.Context, id uint64, status model.MeetingStatus, errorMessage *string) error {
+	if err := b.block(); err != nil {
+		return err
+	}
+	return b.MockMeetingRepository.UpdateStatus(ctx, id, status, errorMessage)
+}
+
+func (b *blockingRepoRepository) SaveTranscript(ctx context.Context, meetingID uint64, text string) error {
+	if err := b.block(); err != nil {
+		return err
+	}
+	return b.MockMeetingRepository.SaveTranscript(ctx, meetingID, text)
+}
+
+// holdTranscriber удерживает задачу в стадии транскрибации до открытия
+// gate: первая встреча Recover остаётся «в работе», очередь не разгружается.
+type holdTranscriber struct {
+	hold    chan struct{}
+	holding chan struct{}
+}
+
+func (h *holdTranscriber) Transcribe(ctx context.Context, meetingID uint64) (string, error) {
+	if h.holding != nil {
+		close(h.holding)
+	}
+	<-h.hold
+	return "Транскрипция встречи", nil
+}
+
+// TestProcessorSendToFullQueueUnblocksOnStop блокировка отправки в полную
+// очередь снимается остановкой: Enqueue не зависает, встреча снимается
+// с учёта в конвейере, Wait завершается.
+func TestProcessorSendToFullQueueUnblocksOnStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := &blockingRepoRepository{
+			MockMeetingRepository: NewMockMeetingRepository(),
+			gate:                  make(chan struct{}),
+		}
+
+		p := NewProcessor(repo, &stubTranscriber{}, &stubSummarizer{}, 1, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		p.Start(ctx)
+		synctest.Wait()
+
+		require.NoError(t, p.Enqueue(context.Background(), 1))
+		synctest.Wait()
+
+		require.NoError(t, p.Enqueue(context.Background(), 2))
+		synctest.Wait()
+		require.Equal(t, 1, len(p.transcribeCh), "очередь должна быть полной")
+
+		const thirdID = uint64(3)
+		sendDone := make(chan error, 1)
+		go func() {
+			sendDone <- p.Enqueue(context.Background(), thirdID)
+		}()
+		synctest.Wait()
+
+		select {
+		case err := <-sendDone:
+			t.Fatalf("отправка в полную очередь не должна завершиться до остановки: %v", err)
+		default:
+		}
+
+		p.Stop()
+		synctest.Wait()
+
+		select {
+		case err := <-sendDone:
+			require.ErrorIs(t, err, ErrStopped)
+		default:
+			t.Fatal("отправка в полную очередь должна разблокироваться остановкой")
+		}
+
+		close(repo.gate)
+		synctest.Wait()
+
+		p.Wait()
+		synctest.Wait()
+
+		_, loaded := p.inFlight.Load(thirdID)
+		assert.False(t, loaded, "встреча должна быть снята с учёта при ErrStopped")
+	})
+}
+
+// TestRecoverMeetingSavedForNextRecover остановка во время Recover не
+// теряет встречу: она остаётся в БД без терминального статуса и
+// подхватывается следующим Recover.
+func TestRecoverMeetingSavedForNextRecover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const meetingID = uint64(101)
+
+		blocking := &blockingRepoRepository{
+			MockMeetingRepository: NewMockMeetingRepository(),
+			gate:                  make(chan struct{}),
+			started:               make(chan struct{}),
+		}
+		tr := &holdTranscriber{hold: make(chan struct{}), holding: make(chan struct{})}
+		p := NewProcessor(blocking, tr, &stubSummarizer{}, 1, 1)
+
+		firstCtx, cancelFirst := context.WithCancel(context.Background())
+		defer cancelFirst()
+		p.Start(firstCtx)
+		synctest.Wait()
+
+		blocking.activeMeetings = []model.ActiveMeeting{
+			{ID: meetingID, Status: model.MeetingStatusProcessing},
+			{ID: meetingID + 1, Status: model.MeetingStatusProcessing},
+		}
+
+		go p.Recover(firstCtx)
+		synctest.Wait()
+
+		p.Stop()
+		synctest.Wait()
+
+		close(tr.hold)
+		close(blocking.gate)
+		synctest.Wait()
+
+		p.Wait()
+		synctest.Wait()
+
+		statuses := blocking.statusCalls(meetingID)
+		assert.NotContains(t, statuses, model.MeetingStatusFailed)
+		_, loaded := p.inFlight.Load(meetingID)
+		assert.False(t, loaded)
+
+		repo2 := NewMockMeetingRepository()
+		repo2.activeMeetings = []model.ActiveMeeting{
+			{ID: meetingID, Status: model.MeetingStatusProcessing},
+		}
+		repo2.transcript = &model.MeetingTranscriptEntity{MeetingID: meetingID, FullText: "text"}
+		repo2.summary = &model.MeetingSummaryEntity{MeetingID: meetingID, Summary: "summary"}
+
+		p2 := newTestProcessor(t, repo2, &stubTranscriber{}, &stubSummarizer{})
+		secondCtx, cancelSecond := context.WithCancel(context.Background())
+		defer cancelSecond()
+		p2.Start(secondCtx)
+
+		require.NoError(t, p2.Recover(secondCtx))
+		repo2.waitTerminal(t)
+		cancelSecond()
+		p2.Wait()
+
+		assert.Equal(t, []model.MeetingStatus{
+			model.MeetingStatusProcessing,
+			model.MeetingStatusTranscribed,
+			model.MeetingStatusProcessing,
+			model.MeetingStatusSummarized,
+			model.MeetingStatusCompleted,
+		}, repo2.statusCalls(meetingID))
+	})
 }
