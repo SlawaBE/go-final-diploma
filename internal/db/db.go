@@ -18,6 +18,24 @@ func NewDB(databaseDSN string) (*sql.DB, error) {
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+func RunMigrationsDown(database *sql.DB, databaseDSN string) error {
+	srcDriver, err := iofs.New(migrationFiles, "migrations")
+	if err != nil {
+		return fmt.Errorf("error create source driver %v", err)
+	}
+
+	m, err := migrate.NewWithSourceInstance("iofs", srcDriver, databaseDSN)
+	if err != nil {
+		return fmt.Errorf("error create source %v", err)
+	}
+	defer m.Close()
+
+	if err := m.Down(); err != nil && err != migrate.ErrNoChange {
+		return fmt.Errorf("rollback migrations %v", err)
+	}
+	return nil
+}
+
 func RunMigrations(database *sql.DB, databaseDSN string) error {
 	srcDriver, err := iofs.New(migrationFiles, "migrations")
 	if err != nil {
