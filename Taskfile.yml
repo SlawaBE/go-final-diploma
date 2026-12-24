@@ -91,6 +91,11 @@ tasks:
     cmds:
       - go test -v ./...
 
+  test-integration:
+    desc: Run integration tests (requires DATABASE_URI env)
+    cmds:
+      - go test -v -tags integration ./internal/integration/...
+
   coverage:
     desc: Calculate test coverage
     cmds:
