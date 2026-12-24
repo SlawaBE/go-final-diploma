@@ -77,7 +77,7 @@ tasks:
   test-integration:
     desc: Run integration tests (requires DATABASE_URI env)
     cmds:
-      - go test -v -count=1 ./internal/integration/...
+      - go test -v -tags integration ./internal/integration/...
 
   coverage:
     desc: Calculate test coverage
