@@ -18,6 +18,8 @@ cmd/whisper-stub/main
 cmd/whisper-stub/whisper-stub
 cmd/ollama-stub/main
 cmd/ollama-stub/ollama-stub
+cmd/client/main
+cmd/client/cli
 
 # Dependency directories (remove the comment below to include it)
 vendor/
