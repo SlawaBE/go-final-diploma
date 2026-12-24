@@ -8,7 +8,7 @@ do
     out_txt="${out}.txt"
     
     echo "  extract audio ..."
-    ffmpeg -i "$f" "$out_wav"
+    ffmpeg -i "$f" -vn -ac 1 -ar 16000 -c:a pcm_s16le -y "$out_wav"
 
     echo "  transcript via Whisper.cpp ..."
     curl -o "w_${out_txt}" 'http://localhost:8080/inference' -F file=@"${out_wav}" -F temperature="0.0" -F response_format="text"

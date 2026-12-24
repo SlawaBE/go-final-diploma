@@ -10,7 +10,7 @@ apt install ffmpeg
 ## Вырезать звук из видео
 
 ```bash
-ffmpeg -i video.mp4 audio.wav
+ffmpeg ffmpeg -i video.mp4 -vn -ac 1 -ar 16000 -c:a pcm_s16le -y audio.wav
 ```
 
 ## Получить транскрибацию через Whisper
